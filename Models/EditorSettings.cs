@@ -15,6 +15,8 @@ public class EditorSettings : ObservableObject
     private string _fontFamily = DefaultFontFamily;
     private bool _enableFontLigatures = true;
     private bool _autoIndent;
+    private bool _highlightMatchingPairs;
+    private bool _highlightSelectionMatches;
     private int _zoomLevel = 100;
 
     internal static string DefaultFontFamily => System.OperatingSystem.IsWindows() ? "Consolas" :
@@ -74,6 +76,18 @@ public class EditorSettings : ObservableObject
         set => SetProperty(ref _autoIndent, value);
     }
 
+    public bool HighlightMatchingPairs
+    {
+        get => _highlightMatchingPairs;
+        set => SetProperty(ref _highlightMatchingPairs, value);
+    }
+
+    public bool HighlightSelectionMatches
+    {
+        get => _highlightSelectionMatches;
+        set => SetProperty(ref _highlightSelectionMatches, value);
+    }
+
     public int ZoomLevel
     {
         get => _zoomLevel;
@@ -105,4 +119,10 @@ public class EditorSettings : ObservableObject
     public FileEncodingType LastEncoding { get; set; } = FileEncodingType.UTF8;
 }
 
-public enum EditorTheme { System, Light, Dark }
+public enum EditorTheme
+{
+    System, Light, Dark, TokyoNight, GitHubLight, GitHubDark, GruvboxDark, AyuDark, AyuMirage,
+    OneDarkPro, CatppuccinMocha, Dracula, RosePine, Nord, Everforest,
+    MonokaiPro, NightOwl, Andromeda, SynthWave84, Kanagawa, Oxocarbon,
+    SolarizedDark, SolarizedOsaka, SolarizedLight, Carbonfox, ModusVivendi
+}

@@ -2,14 +2,17 @@
 using Avalonia.Automation.Peers;
 using Avalonia.Automation.Provider;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Input.TextInput;
 using Avalonia.Media;
+using Avalonia.Themes.Fluent;
 using Notepad.NeoEdit;
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -372,6 +375,31 @@ public class NeoEditorTests
     }
 
     [AvaloniaFact]
+    public void DefinitionHoverAndClick_WhenHostLookupFailsKeepsTypingAndUndoWorking()
+    {
+        var editor = new NeoEditor { Text = "Run()", ShowLineNumbers = false };
+        var window = Show(editor);
+        try
+        {
+            int attempts = 0;
+            editor.DefinitionLinkAt = _ => { attempts++; throw new InvalidOperationException("Injected hover failure."); };
+            editor.DefinitionLinkRequested = _ => { attempts++; throw new InvalidOperationException("Injected lookup failure."); };
+            var modifier = OperatingSystem.IsMacOS() ? RawInputModifiers.Meta : RawInputModifiers.Control;
+            var point = editor.TranslatePoint(new Point(10, 8), window)!.Value;
+            window.MouseMove(point, modifier);
+            window.MouseDown(point, MouseButton.Left, modifier);
+            window.MouseUp(point, MouseButton.Left, modifier);
+            Assert.Equal(2, attempts);
+            editor.CaretOffset = editor.TextLength;
+            editor.InsertAtCaret(" next");
+            Assert.Equal("Run() next", editor.Text);
+            editor.Undo();
+            Assert.Equal("Run()", editor.Text);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public void Backspace_AfterAnEditJoinsCrLf_RemovesTheEntireSeparator()
     {
         var editor = new NeoEditor();
@@ -389,6 +417,65 @@ public class NeoEditorTests
             Assert.Equal(3, editor.CaretOffset);
         }
         finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void Duplicate_UsesExactMultilineSelectionAndOneUndo()
+    {
+        var editor = new NeoEditor { Text = "hello\r\nworld", NewLine = "\n" };
+        editor.SetSelection(8, -5);
+        editor.DuplicateSelectionOrLine();
+        Assert.Equal("hello\r\nwlo\r\nworld", editor.Text);
+        Assert.Equal("lo\r\nw", editor.GetSelectedText());
+        Assert.Equal(8, editor.CaretOffset);
+        editor.Undo();
+        Assert.Equal(("hello\r\nworld", 3, 5), (editor.Text, editor.CaretOffset, editor.SelectionLength));
+    }
+
+    [AvaloniaFact]
+    public void Duplicate_PreservesTheCurrentLineEndingOrUsesNewLineAtEof()
+    {
+        var editor = new NeoEditor { Text = "one\r\ntwo", NewLine = "\n", CaretOffset = 1 };
+        editor.DuplicateSelectionOrLine();
+        Assert.Equal(("one\r\none\r\ntwo", 6), (editor.Text, editor.CaretOffset));
+        editor.CaretOffset = editor.TextLength;
+        editor.DuplicateSelectionOrLine();
+        Assert.Equal("one\r\none\r\ntwo\ntwo", editor.Text);
+        Assert.Equal(editor.TextLength, editor.CaretOffset);
+    }
+
+    [AvaloniaFact]
+    public void Whitespace_TabsRespectVisualStopsAndLeaveInlineWhitespaceAndDelimitersAlone()
+    {
+        const string source = " \t one\tx\r\n\t two  y\n    three\r";
+        var editor = new NeoEditor { Text = source, CaretOffset = 6 };
+        editor.EditWhitespace(NeoEditor.WhitespaceEdit.ExpandTabs);
+        Assert.Equal("     one\tx\r\n     two  y\n    three\r", editor.Text);
+        Assert.Equal(8, editor.CaretOffset);
+        editor.EditWhitespace(NeoEditor.WhitespaceEdit.UseTabs);
+        Assert.Equal("\t one\tx\r\n\t two  y\n\tthree\r", editor.Text);
+        editor.Undo();
+        editor.Undo();
+        Assert.Equal((source, 6), (editor.Text, editor.CaretOffset));
+    }
+
+    [AvaloniaFact]
+    public void Whitespace_TrimUsesTouchedLinesAndPreservesStandaloneCrAndLf()
+    {
+        const string source = "one  \r \n  two\t\r\nthree  ";
+        var editor = new NeoEditor { Text = source };
+        editor.SetSelection(10, 3);
+        editor.EditWhitespace(NeoEditor.WhitespaceEdit.TrimTrailing);
+        Assert.Equal("one  \r \n  two\r\nthree  ", editor.Text);
+        Assert.Equal("two", editor.GetSelectedText());
+        editor.SetSelection(0, 0);
+        editor.EditWhitespace(NeoEditor.WhitespaceEdit.TrimTrailing);
+        Assert.Equal("one\r \n  two\r\nthree", editor.Text);
+        Assert.Equal(4, editor.LineCount);
+        editor.IsReadOnly = true;
+        editor.DuplicateSelectionOrLine();
+        editor.EditWhitespace(NeoEditor.WhitespaceEdit.UseTabs);
+        Assert.Equal("one\r \n  two\r\nthree", editor.Text);
     }
 
     [AvaloniaFact]
@@ -420,6 +507,201 @@ public class NeoEditorTests
             Assert.Equal(editor.Text.Length, editor.CaretOffset);
         }
         finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void HomeAndEnd_MoveToLineOrDocumentEdgesAndExtendWithShift()
+    {
+        var editor = new NeoEditor { IsReadOnly = true };
+        var window = Show(editor);
+        try
+        {
+            const string text = "first\r\n  second\r\nlast";
+            editor.LoadDocument(text);
+            int lineStart = editor.GetLineStartOffset(1);
+            int lineEnd = editor.GetLineStartOffset(2) - 2;
+            int inside = lineStart + 4;
+            editor.CaretOffset = inside;
+
+            Press(window, Key.Home, PhysicalKey.Home, RawInputModifiers.Shift);
+            Assert.Equal((inside, lineStart), (editor.SelectionAnchor, editor.CaretOffset));
+            Press(window, Key.End, PhysicalKey.End, RawInputModifiers.Shift);
+            Assert.Equal((inside, lineEnd), (editor.SelectionAnchor, editor.CaretOffset));
+            Press(window, Key.Home, PhysicalKey.Home);
+            Assert.Equal((lineStart, 0), (editor.CaretOffset, editor.SelectionLength));
+            Press(window, Key.End, PhysicalKey.End);
+            Assert.Equal((lineEnd, 0), (editor.CaretOffset, editor.SelectionLength));
+
+            var extend = RawInputModifiers.Control | RawInputModifiers.Shift;
+            Press(window, Key.Home, PhysicalKey.Home, extend);
+            Assert.Equal((lineEnd, 0), (editor.SelectionAnchor, editor.CaretOffset));
+            Press(window, Key.End, PhysicalKey.End, extend);
+            Assert.Equal((lineEnd, text.Length), (editor.SelectionAnchor, editor.CaretOffset));
+            Press(window, Key.Home, PhysicalKey.Home, RawInputModifiers.Control);
+            Assert.Equal((0, 0), (editor.CaretOffset, editor.SelectionLength));
+            Press(window, Key.End, PhysicalKey.End, RawInputModifiers.Control);
+            Assert.Equal((text.Length, 0), (editor.CaretOffset, editor.SelectionLength));
+            Assert.Equal(text, editor.Text);
+            Assert.False(editor.CanUndo);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void PageKeys_ScrollWithTheCaretExtendWithShiftAndIgnoreControl()
+    {
+        var app = Application.Current!;
+        var fluent = new FluentTheme();
+        app.Styles.Add(fluent);
+        var editor = new NeoEditor();
+        var scroll = new ScrollViewer
+        {
+            Content = editor,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+        var window = new Window { Width = 300, Height = 170, Content = scroll };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            Assert.True(editor.Focus());
+            string text = string.Join("\r\n", Enumerable.Repeat("0123456789", 80));
+            editor.LoadDocument(text);
+            window.UpdateLayout();
+            int start = editor.GetLineStartOffset(20) + 3;
+            editor.CaretOffset = start;
+            double rowHeight = editor.ScrollSize.Height;
+            int page = (int)(editor.Viewport.Height / rowHeight) - 1;
+            Assert.True(page > 1);
+            double initialY = rowHeight * 18;
+            editor.Offset = new Vector(0, initialY);
+            int next = editor.GetLineStartOffset(20 + page) + 3;
+
+            Press(window, Key.PageDown, PhysicalKey.PageDown);
+            Assert.Equal((next, 0), (editor.CaretOffset, editor.SelectionLength));
+            Assert.Equal(initialY + page * rowHeight, editor.Offset.Y, 5);
+            window.UpdateLayout();
+            Assert.Equal(editor.Offset.Y, scroll.Offset.Y);
+            Press(window, Key.PageUp, PhysicalKey.PageUp);
+            Assert.Equal(start, editor.CaretOffset);
+            Assert.Equal(initialY, editor.Offset.Y, 5);
+
+            Press(window, Key.PageDown, PhysicalKey.PageDown, RawInputModifiers.Shift);
+            Assert.Equal((start, next), (editor.SelectionAnchor, editor.CaretOffset));
+            var selectedPage = (editor.SelectionAnchor, editor.CaretOffset, editor.Offset);
+            Press(window, Key.PageUp, PhysicalKey.PageUp, RawInputModifiers.Control);
+            Assert.Equal(selectedPage, (editor.SelectionAnchor, editor.CaretOffset, editor.Offset));
+            Press(window, Key.PageDown, PhysicalKey.PageDown, RawInputModifiers.Control | RawInputModifiers.Shift);
+            Assert.Equal(selectedPage, (editor.SelectionAnchor, editor.CaretOffset, editor.Offset));
+            Press(window, Key.PageUp, PhysicalKey.PageUp, RawInputModifiers.Shift);
+            Assert.Equal((start, 0), (editor.CaretOffset, editor.SelectionLength));
+            Assert.Equal(initialY, editor.Offset.Y, 5);
+
+            Press(window, Key.End, PhysicalKey.End, RawInputModifiers.Control);
+            Assert.Equal(text.Length, editor.CaretOffset);
+            Assert.Equal(editor.Extent.Height - editor.Viewport.Height, editor.Offset.Y, 5);
+            Press(window, Key.Home, PhysicalKey.Home, RawInputModifiers.Control);
+            Assert.Equal(0, editor.CaretOffset);
+            Assert.Equal(0, editor.Offset.Y);
+            Assert.False(editor.IsModified);
+        }
+        finally
+        {
+            window.Close();
+            app.Styles.Remove(fluent);
+        }
+    }
+
+    [AvaloniaFact]
+    public void WrappedNavigation_UsesVisualRowsForHomeEndAndPaging()
+    {
+        var editor = new NeoEditor { WordWrap = true, Width = 180, Height = 120 };
+        var window = Show(editor);
+        try
+        {
+            string text = new('m', 900);
+            editor.LoadDocument(text);
+            using var layout = editor.CreateLineTextLayout(text, FlowDirection.LeftToRight);
+            var row = layout.TextLines[1];
+            int start = row.FirstTextSourceIndex;
+            editor.CaretOffset = start + 2;
+            Press(window, Key.End, PhysicalKey.End);
+            Assert.Equal(start + row.Length, editor.CaretOffset);
+            Press(window, Key.Home, PhysicalKey.Home);
+            Assert.Equal(start, editor.CaretOffset);
+
+            double rowHeight = editor.ScrollSize.Height;
+            int page = (int)(editor.Viewport.Height / rowHeight) - 1;
+            int next = layout.TextLines[1 + page].FirstTextSourceIndex + 2;
+            editor.CaretOffset = start + 2;
+            Press(window, Key.PageDown, PhysicalKey.PageDown);
+            Assert.Equal(next, editor.CaretOffset);
+            Assert.Equal(page * rowHeight, editor.Offset.Y, 5);
+            Press(window, Key.PageUp, PhysicalKey.PageUp, RawInputModifiers.Shift);
+            Assert.Equal((next, start + 2), (editor.SelectionAnchor, editor.CaretOffset));
+            Assert.Equal(0, editor.Offset.Y, 5);
+            Assert.Equal(1, editor.LineCount);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task SelectionHighlights_RefreshWithTheViewportAndKeepTheSelection()
+    {
+        var editor = new NeoEditor { Height = 100 };
+        var window = Show(editor);
+        try
+        {
+            string text = "sample Sample sample\n" + string.Join("\n", Enumerable.Repeat("sample", 100));
+            editor.LoadDocument(text);
+            editor.SetSelection(0, 6);
+            Assert.Empty(editor.SelectedOccurrences);
+            editor.HighlightSelectionMatches = true;
+            await WaitForHighlightsAsync(() => editor.SelectedOccurrences.Count > 0);
+            Assert.Equal((14, 6), editor.SelectedOccurrences[0]);
+            int lastInFirstViewport = editor.SelectedOccurrences[^1].Start;
+
+            editor.ScrollToLine(90);
+            await WaitForHighlightsAsync(() => editor.SelectedOccurrences.Count != 0 &&
+                editor.SelectedOccurrences[0].Start > lastInFirstViewport);
+            Assert.Equal((0, 6), (editor.SelectionAnchor, editor.CaretOffset));
+            Assert.Equal(text, editor.Text);
+            Assert.False(editor.IsModified);
+            editor.HighlightSelectionMatches = false;
+            Assert.Empty(editor.SelectedOccurrences);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task PairHighlights_UpdateForCaretMovementWithoutMakingAnEdit()
+    {
+        var editor = new NeoEditor();
+        var window = Show(editor);
+        try
+        {
+            const string text = "before [(x)] after";
+            editor.LoadDocument(text);
+            editor.CaretOffset = 7;
+            Assert.Null(editor.MatchedPair);
+            editor.HighlightMatchingPairs = true;
+            await WaitForHighlightsAsync(() => editor.MatchedPair != null);
+            Assert.Equal(new EditorTextMatches.Pair((7, 1), (11, 1)), editor.MatchedPair);
+            editor.CaretOffset = 8;
+            Assert.Null(editor.MatchedPair);
+            await WaitForHighlightsAsync(() => editor.MatchedPair != null);
+            Assert.Equal(new EditorTextMatches.Pair((8, 1), (10, 1)), editor.MatchedPair);
+            Assert.Equal(text, editor.Text);
+            Assert.False(editor.IsModified);
+        }
+        finally { window.Close(); }
+    }
+
+    private static async Task WaitForHighlightsAsync(Func<bool> done)
+    {
+        using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(4));
+        while (!done()) await Task.Delay(20, timeout.Token);
     }
 
     [AvaloniaFact]

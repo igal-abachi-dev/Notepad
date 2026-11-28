@@ -2,16 +2,22 @@ using Avalonia;
 using Avalonia.Input;
 using Avalonia.Media;
 using System;
+using System.Diagnostics;
 
 namespace Notepad.NeoEdit;
 
 public sealed partial class NeoEditor
 {
     public event EventHandler<Uri>? WebLinkRequested;
+    internal Func<int, (int Start, int Length)?>? DefinitionLinkAt { get; set; }
+    internal Func<int, bool>? DefinitionLinkRequested { get; set; }
 
     internal readonly record struct WebLinkRange(int Start, int Length, Uri Uri);
-    private WebLinkRange? _hoveredLink;
+    private (int Start, int Length)? _hoveredLink;
+    private WebLinkRange? _hoveredWebLink;
     private Point? _lastLinkPoint;
+    private bool _linkModifierDown;
+    private long _linkDrawingFailure = -1;
     private Cursor? _linkCursor;
     private Cursor? _cursorBeforeLink;
     private static KeyModifiers LinkModifier => OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
@@ -69,42 +75,112 @@ public sealed partial class NeoEditor
         return null;
     }
 
-    private WebLinkRange? HitWebLink(Point point)
+    private int HitLinkOffset(Point point)
     {
-        if (WebLinkRequested == null || point.X < TextLeft || point.Y < 0 || point.Y >= Bounds.Height) return null;
+        if (point.X < TextLeft || point.Y < 0 || point.Y >= Bounds.Height) return -1;
         int offset = GetOffsetAt(point.X - TextLeft + Offset.X, point.Y + Offset.Y, out _, out bool insideText, linkHit: true);
-        if (!insideText) return null;
-        return _hoveredLink is { } link && offset >= link.Start && offset - link.Start < link.Length
-            ? link : GetWebLinkRangeAt(offset);
+        return insideText ? offset : -1;
     }
 
-    private void SetHoveredLink(WebLinkRange? link)
+    private bool ActivateLink(Point point)
     {
+        if (WebLinkRequested == null && DefinitionLinkRequested == null) return false;
+        try
+        {
+            int offset = HitLinkOffset(point);
+            if (offset < 0) return false;
+            if (WebLinkRequested is { } request && FindWebLink(offset) is { } web)
+            {
+                request(this, web.Uri);
+                return true;
+            }
+            return DefinitionLinkRequested?.Invoke(offset) == true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Trace.TraceWarning("Editor link activation failed: {0}", ex.GetType().Name);
+            return false;
+        }
+    }
+
+    internal void RefreshLinkHover()
+    {
+        try
+        {
+            if (!_linkModifierDown || _selectionPointer != null || _lastLinkPoint is not { } point ||
+                (WebLinkRequested == null && DefinitionLinkAt == null) || HitLinkOffset(point) is not (>= 0 and var offset))
+            {
+                SetHoveredLink(null);
+                return;
+            }
+            if (WebLinkRequested != null && FindWebLink(offset) is { } web)
+            {
+                SetHoveredLink((web.Start, web.Length));
+                _hoveredWebLink = web;
+            }
+            else
+            {
+                _hoveredWebLink = null;
+                SetHoveredLink(DefinitionLinkAt?.Invoke(offset));
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Trace.TraceWarning("Editor link hover failed: {0}", ex.GetType().Name);
+            SetHoveredLink(null);
+        }
+    }
+
+    private WebLinkRange? FindWebLink(int offset) =>
+        _hoveredWebLink is { } web && offset >= web.Start && offset - web.Start < web.Length
+            ? web : GetWebLinkRangeAt(offset);
+
+    private void SetHoveredLink((int Start, int Length)? link)
+    {
+        if (!link.HasValue) _hoveredWebLink = null;
         if (_hoveredLink == link) return;
-        if (link.HasValue && !_hoveredLink.HasValue)
-        {
-            _cursorBeforeLink = Cursor;
-            Cursor = _linkCursor ??= new Cursor(StandardCursorType.Hand);
-        }
-        else if (!link.HasValue)
-        {
-            Cursor = _cursorBeforeLink;
-            _cursorBeforeLink = null;
-        }
+        bool wasHovered = _hoveredLink.HasValue;
         _hoveredLink = link;
+        try
+        {
+            if (link.HasValue && !wasHovered)
+            {
+                _cursorBeforeLink = Cursor;
+                Cursor = _linkCursor ??= new Cursor(StandardCursorType.Hand);
+            }
+            else if (!link.HasValue)
+            {
+                var cursor = _cursorBeforeLink;
+                _cursorBeforeLink = null;
+                Cursor = cursor;
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Trace.TraceWarning("Editor link cursor failed: {0}", ex.GetType().Name);
+        }
         InvalidateVisual();
     }
 
     private void DrawHoveredLink(DrawingContext context, LineLayout row, Point origin, int start)
     {
-        if (_hoveredLink is not { } link || link.Start < start || link.Start >= start + row.Length) return;
-        int from = row.ToVisual(link.Start - start);
-        int to = row.ToVisual(Math.Min(row.Length, link.Start - start + link.Length));
-        var pen = new Pen(Foreground, 1);
-        foreach (var segment in row.Layout.HitTestTextRange(from, to - from))
+        if (_linkDrawingFailure == DocumentVersion || _hoveredLink is not { } link ||
+            link.Start < start || link.Start >= start + row.Length || link.Length <= 0) return;
+        try
         {
-            double y = origin.Y + segment.Bottom - 1;
-            context.DrawLine(pen, new Point(origin.X + segment.X, y), new Point(origin.X + segment.Right, y));
+            int from = row.ToVisual(link.Start - start);
+            int to = row.ToVisual(link.Start - start + Math.Min(link.Length, start + row.Length - link.Start));
+            var pen = new Pen(Foreground, 1);
+            foreach (var segment in row.Layout.HitTestTextRange(from, to - from))
+            {
+                double y = origin.Y + segment.Bottom - 1;
+                context.DrawLine(pen, new Point(origin.X + segment.X, y), new Point(origin.X + segment.Right, y));
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _linkDrawingFailure = DocumentVersion;
+            Trace.TraceWarning("Editor link underline failed: {0}", ex.GetType().Name);
         }
     }
 
@@ -118,7 +194,8 @@ public sealed partial class NeoEditor
     protected override void OnKeyUp(KeyEventArgs e)
     {
         base.OnKeyUp(e);
-        if (e.KeyModifiers != LinkModifier) SetHoveredLink(null);
+        _linkModifierDown = e.KeyModifiers == LinkModifier;
+        if (!_linkModifierDown) SetHoveredLink(null);
     }
 
     private static bool IsLinkDelimiter(char character) =>

@@ -113,6 +113,8 @@ public sealed partial class NeoEditor : Control
         };
         LostFocus += (_, _) =>
         {
+            _linkModifierDown = false;
+            SetHoveredLink(null);
             _continueGroup = false;
             _pendingInputHighSurrogate = default;
             SetComposition(null);
@@ -409,6 +411,7 @@ public sealed partial class NeoEditor : Control
         _inputMethod.NotifySelectionAndText();
         CaretMoved?.Invoke(this, (line + 1, column + 1));
         NotifyNativeAutomationSelection();
+        QueueMatchHighlights();
     }
 
     public void InsertAtCaret(string text)
@@ -506,9 +509,8 @@ public sealed partial class NeoEditor : Control
     {
         base.OnKeyDown(e);
         if (e.Handled) return;
-        if (_selectionPointer == null && _lastLinkPoint is { } point && e.KeyModifiers == LinkModifier)
-            SetHoveredLink(HitWebLink(point));
-        else SetHoveredLink(null);
+        _linkModifierDown = e.KeyModifiers == LinkModifier;
+        RefreshLinkHover();
         if (_preeditText.Length > 0) return;
 
         bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
@@ -533,8 +535,10 @@ public sealed partial class NeoEditor : Control
             case Key.Down when !alt: MoveVertical(1, shift); break;
             case Key.Home when !alt: MoveToEdge(true, shift, ctrl); break;
             case Key.End when !alt: MoveToEdge(false, shift, ctrl); break;
-            case Key.PageUp when !alt: MoveVertical(-PageRows, shift); break;
-            case Key.PageDown when !alt: MoveVertical(PageRows, shift); break;
+            case Key.PageUp or Key.PageDown when !alt:
+                // Classic EDIT ignores Ctrl+Page Up/Down. Handle them here so the ScrollViewer does too.
+                if (!ctrl) MoveVertical(e.Key == Key.PageUp ? -PageRows : PageRows, shift, scrollPage: true);
+                break;
             case Key.C when primary && !alt && !shift:
             case Key.Insert when !mac && ctrl && !alt && !shift:
                 _inputMethod.ExecuteContextMenuAction(ContextMenuAction.Copy);

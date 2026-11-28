@@ -28,7 +28,20 @@ Because it relied directly on comctl32's "Edit" control, all of classic Notepad'
 • Direct buffer access for Find/Replace: Instead of sending WM_GETTEXT (which would allocate a second giant copy of the file), classic Notepad sent EM_GETHANDLE, called LocalLock to get a raw WCHAR* pointer directly into the Edit control's internal memory, and ran FindNLSStringEx straight across it. 
 
 
-<img width="3834" height="2048" alt="Notepad window" src="https://github.com/user-attachments/assets/e81298dd-0945-40ee-9a99-a20679ab1a4f" />
+<img src="./1.jpg" alt="Notepad displaying highlighted notes in a dark theme" />
+
+<p>
+  <img src="./2.jpg" width="49%" alt="Source code with the syntax language picker open" />
+  <img src="./3.jpg" width="49%" alt="Editor context menu open over selected source code" />
+</p>
+<p>
+  <img src="./4.jpg" width="49%" alt="Font, Find, and Replace dialogs over highlighted markup" />
+  <img src="./5.jpg" width="49%" alt="Highlighted source code in a dark theme" />
+</p>
+<p>
+  <img src="./6.jpg" width="49%" alt="Notepad displaying highlighted notes in a light theme" />
+  <img src="./7.jpg" width="49%" alt="Encoding tools menu open over a text file" />
+</p>
 
 
 In Windows 11, the original Notepad evolved from a lightweight Win32 application into a heavier UWP/WinUI app. While it added features like tabs and AI cowriters, it lost the instant startup and raw simplicity that defined the original.
@@ -55,7 +68,7 @@ https://code.visualstudio.com/blogs/2018/03/23/text-buffer-reimplementation
 
 ## ✨ Features
 *   **Native AOT Compilation:** Single executable, minimal dependencies, fast startup.
-*   **Polyglot Syntax Highlighting:** Fast, regex-based highlighting (Atom One Light theme) for C#, JSON, XML, HTML, Python, and more.
+*   **Polyglot Syntax Highlighting:** Line-based highlighting for source code, config files, markup, build scripts, and logs.
 *   **Modern Editing:**
     *   Multi-level Undo/Redo.
     *   Regex Find/Replace.
@@ -66,9 +79,15 @@ https://code.visualstudio.com/blogs/2018/03/23/text-buffer-reimplementation
 
 - **Files and windows.** New, Open, Save, Save As, drag-and-drop, and Recent Files. **File → Open Containing Folder** opens the current file’s folder in the system file manager. New Window starts a separate process. Windows registers opened files in the taskbar Jump List. Closing a modified document offers **Save**, **Don’t Save**, and **Cancel**.
 - **Editing.** Standard selection and clipboard shortcuts, single- and multiline editing, and F5 to insert the local time and date. **Edit → Insert GUID** inserts a new hyphenated GUID with Ctrl+Shift+G (Cmd+Shift+G on macOS). Opening a file that starts with `.LOG` appends a timestamp. Insert toggles overtype and shows an **OVR** indicator.
+- **Keyboard navigation.** Home and End go to the edges of the current display row. Ctrl+Home and Ctrl+End go to the document edges. Page Up and Page Down move the caret and viewport together with one row of overlap. Add Shift to extend the selection. **Edit → Go to Last Edit** returns to the latest edit in the current file with Ctrl+K, Ctrl+Q (Cmd+K, Cmd+J on macOS).
+- **Go to Definition.** Hold Ctrl (Cmd on macOS) and click an underlined call or type reference to jump to its declaration. Lightweight rules cover C#, Java, C, C++, JavaScript, TypeScript, Python, Go, and Rust. Lookup runs on demand and checks the current document and a bounded set of nearby UTF-8 files in the same folder. Ambiguous names are left unlinked. Use **Navigate Back** (Alt+Left or Cmd+[) to return.
+- **Duplicate and clean up whitespace.** Ctrl+D (Cmd+D) duplicates the selection or current line in one undoable edit. **Edit → Whitespace** trims trailing spaces and tabs or converts leading indentation at four-column tab stops. It acts on the lines touched by the selection or the whole file when there is no selection.
+- **Auto Save.** **File → Auto Save** opts the current named file in after one second of idle time. Reopening a file or saving to a different path starts with Auto Save off. Save conflicts pause background saving and leave edits available for manual save or draft recovery.
+- **Matching highlights.** **View** offers separate opt-in highlights for matching brackets and HTML/XML tags, and exact occurrences of selected text in the viewport. Matching work is bounded and runs off the UI thread.
 - **Find and navigate.** Modeless Find and Replace with regex, whole word, match case, and wrap-around. Find can start with the selected text and offers **Find Next** and **Find Previous**, also available with F3 and Shift+F3. Search feedback stays inline. **Highlight matches** is off by default. Enable it to outline the active result and preview other visible matches while Find or Replace is open. Ctrl+G opens Go To Line when Word Wrap is off. Ctrl+click opens web links.
 - **Display.** System, Light, and Dark themes, installed fonts, Word Wrap, Ctrl+mouse wheel zoom, a toggleable line-number gutter, and a status bar with line, column, zoom, encoding, and line endings. The editor supports right-to-left reading order and can show or insert common Unicode control characters.
-- **Syntax highlighting.** Line-based rules cover common code, scripting, build, config, and markup formats. Structured logs highlight timestamps, severity, IP addresses, and stack frames. Named files use their filename or extension. Untitled text can be recognized as JSON, XML, or HTML from its first 256 characters. Use the status bar to override the language or return to **Automatic**. [Language detection](NeoEdit/SyntaxSystem.cs) · [Additional rules](NeoEdit/SyntaxSystem.Rules.cs)
+- **Named themes.** **View → Theme** also offers Andromeda, Ayu Dark, Ayu Mirage, Carbonfox, Catppuccin Mocha, Dracula Dark, Everforest Dark, GitHub Dark, GitHub Light, Gruvbox Dark, Kanagawa Wave, Modus Vivendi, Monokai Pro, Night Owl, Nord, One Dark Pro, Oxocarbon, Rosé Pine, Solarized Dark, Solarized Light, Solarized Osaka, SynthWave '84, and Tokyo Night. These palettes color the editor, syntax, selections, search matches, and app surfaces.
+- **Syntax highlighting.** Line-based rules cover systems, scripting, application, and scientific languages, plus formats such as SCSS, Less, Dotenv, Terraform, GraphQL, Makefiles, and Windows resource scripts. Structured logs highlight timestamps, severity, IP addresses, and stack frames. Automatic mode uses the filename or extension, with a short content check for shared extensions such as `.m` and `.cls`. Untitled text can be recognized as JSON, XML, or HTML from its first 256 characters. Use the status bar to override the language or return to **Automatic**. [Language detection](NeoEdit/SyntaxSystem.cs) · [Syntax rules](NeoEdit/SyntaxSystem.Rules.cs) · [Additional rules](NeoEdit/SyntaxSystem.AdditionalRules.cs)
 - **Font ligatures.** Windows keeps Consolas as the default. Choose an installed coding font such as Cascadia Code, Fira Code, or JetBrains Mono in **Format → Font**. The dialog previews `!=`, `=>`, and `->` and offers a ligature toggle. Font shaping leaves the saved text unchanged.
 - **Auto-indent.** Enable it in **Format** to carry the current line's leading spaces or tabs into a new line when you press Enter. It is off by default.
 - **Comments.** **Edit → Toggle Line Comment** (`Ctrl+/`) and **Toggle Block Comment** (`Ctrl+Shift+/`) use the current language's comment syntax and take one Undo. For languages with a single comment style, either command uses that style.
@@ -129,7 +148,7 @@ The app also uses `--recover-draft <32-hex-digit ID>` to open a draft in another
 | Line endings | Saves preserve the CRLF, LF, and CR separators in the buffer. The status bar offers explicit conversion as one undoable edit. The Format menu controls line-ending handling on open and paste. |
 | File safety | Saves stage and flush encoded text before committing. Saving back to an open file checks for external changes. Save As protects a new destination if another process creates it first. On Windows and Linux, hard-linked files offer **Update All Links**, **Save As**, and **Cancel**. An in-place update keeps a flushed recovery copy until the write succeeds. |
 | Draft recovery | Periodic, checksummed checkpoints protect unsaved edits, including untitled documents. **File → Recover Drafts** opens a selected draft. Windows session end also attempts to checkpoint pending edits. Ordinary launches still open a blank editor. |
-| Display and navigation | System, Light, and Dark themes, a toggleable line-number gutter, extension-based syntax highlighting for C#, JSON, XML, HTML, Python, JavaScript/TypeScript, and SQL, and Ctrl+click for web links. |
+| Display and navigation | System, Light, Dark, and 23 named palettes, a toggleable line-number gutter, automatic syntax highlighting with a manual language picker, and Ctrl+click for web links. |
 
 ## How NeoEdit differs from classic Notepad
 
@@ -172,6 +191,24 @@ The host and editor have separate responsibilities, following the classic Notepa
 Windows 10 Notepad and Win32 EDIT guide compatibility for selection, clipboard, line endings, and file workflows. The compatibility review included a reconstruction of the `comctl32.dll` EDIT buffer. Notepad++ and Scintilla informed search and recovery checks. Notepad4, Notepads, and Legacy Notepad provide references for lightweight editing workflows. [Win32 EDIT](https://learn.microsoft.com/en-us/windows/win32/controls/about-edit-controls) · [Scintilla search](https://www.scintilla.org/ScintillaDoc.html#Searching) · [Notepad++ backup](https://github.com/notepad-plus-plus/npp-usermanual/blob/master/content/docs/session.md) · [Notepad4](https://github.com/zufuliu/notepad4) · [Notepads](https://github.com/0x7c13/Notepads) · [Legacy Notepad](https://github.com/ForLoopCodes/legacy-notepad)
 
 Zed, Helix, Neovim, Kate/KTextEditor, and AvaloniaEdit provide additional references for buffer design, text boundaries, undo, and ranges. NeoEdit's automated buffer checks compare edits against a plain-string model and verify red-black tree invariants. [Zed](https://zed.dev/blog/zed-decoded-rope-sumtree) · [Helix](https://github.com/helix-editor/helix/blob/master/helix-core/src/graphemes.rs) · [Neovim](https://neovim.io/doc/user/options.html#undolevels) · [KTextEditor](https://api.kde.org/ktexteditor-document.html) · [AvaloniaEdit](https://github.com/AvaloniaUI/AvaloniaEdit) · [Piece-tree tests](Tests/PieceTreeEngineTests.cs)
+
+## Run on Windows
+
+For the **Native AOT release**, extract the release folder and open **Notepad.exe**. The release includes its .NET runtime. Keep the accompanying native DLLs beside the executable. [Native AOT deployment](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/)
+
+If you have a **framework-dependent build** and Windows reports a missing .NET runtime, put both installer scripts beside the app and double-click **install-notepad-runtime.cmd**. It reads the runtime configuration, selects the executable's architecture, checks for a compatible install, and verifies Microsoft's download before requesting permission. [Command script](install-notepad-runtime.cmd) · [PowerShell script](install-notepad-runtime.ps1)
+
+The current managed build uses the plain **.NET 9 Runtime**. Microsoft ended .NET 9 servicing in November 2026. .NET 10 is the LTS choice for future managed builds. .NET installs major versions side by side. [Microsoft .NET support policy](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core) · [Runtime version selection](https://learn.microsoft.com/en-us/dotnet/core/versions/selection)
+
+The script also accepts explicit options.
+
+~~~powershell
+.\install-notepad-runtime.cmd -CheckOnly
+.\install-notepad-runtime.cmd -Version 10 -Runtime Desktop
+.\install-notepad-runtime.cmd -Version 11 -Architecture x64
+~~~
+
+Use `-Architecture x86` for a 32-bit build. If the runtime configuration is elsewhere, pass `-RuntimeConfig` followed by its path.
 
 ## Build and test
 
@@ -225,7 +262,7 @@ Windows APIs. The custom picker provides local filesystem access on Linux. Linux
 Unix print jobs are outside its current platform integrations.
 
 On supported Windows 11 configurations, the main menu uses Avalonia's Mica backdrop. The native title
-bar, solid editor surface, and System, Light, and Dark choices keep the same window layout on each platform.
+bar and solid editor surface keep the same window layout on each platform.
 The menu uses a solid background when Mica is unavailable or the OS requests high contrast.
 
 On Linux, this Avalonia version uses X11 or XWayland and needs the distribution's X11 and Fontconfig

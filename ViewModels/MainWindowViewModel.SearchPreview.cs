@@ -2,6 +2,7 @@ using Notepad.NeoEdit;
 using NotepadAvalonia.Models;
 using NotepadAvalonia.Services;
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -83,6 +84,12 @@ public partial class MainWindowViewModel
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Trace.TraceWarning("Search preview failed: {0}", ex.GetType().Name);
+            if (_searchPreviewRequest == request)
+                editor.SetPassiveSearchMatches(-1, []);
         }
         finally
         {

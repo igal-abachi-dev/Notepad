@@ -34,6 +34,8 @@ public sealed partial class NeoEditor : ILogicalScrollable
     private static readonly Pen LightSelectionOutline = new(Brush.Parse("#587EAD"));
     public static readonly StyledProperty<IBrush> SelectionBrushProperty =
         AvaloniaProperty.Register<NeoEditor, IBrush>(nameof(SelectionBrush), LightSelectionFill);
+    public static readonly StyledProperty<EditorPalette?> PaletteProperty =
+        AvaloniaProperty.Register<NeoEditor, EditorPalette?>(nameof(Palette));
     public static readonly StyledProperty<SyntaxLanguage> LanguageProperty =
         AvaloniaProperty.Register<NeoEditor, SyntaxLanguage>(nameof(Language), SyntaxLanguage.Plain);
     public static readonly StyledProperty<bool> WordWrapProperty =
@@ -58,10 +60,11 @@ public sealed partial class NeoEditor : ILogicalScrollable
     public IBrush Background { get => GetValue(BackgroundProperty); set => SetValue(BackgroundProperty, value); }
     public IBrush SelectionBrush
     {
-        get => !IsSet(SelectionBrushProperty) && ActualThemeVariant == ThemeVariant.Dark
-            ? DarkSelectionFill : GetValue(SelectionBrushProperty);
+        get => IsSet(SelectionBrushProperty) ? GetValue(SelectionBrushProperty) :
+            Palette?.Selection ?? (ActualThemeVariant == ThemeVariant.Dark ? DarkSelectionFill : LightSelectionFill);
         set => SetValue(SelectionBrushProperty, value);
     }
+    public EditorPalette? Palette { get => GetValue(PaletteProperty); set => SetValue(PaletteProperty, value); }
     public SyntaxLanguage Language { get => GetValue(LanguageProperty); set => SetValue(LanguageProperty, value); }
     public bool WordWrap { get => GetValue(WordWrapProperty); set => SetValue(WordWrapProperty, value); }
     public bool ShowLineNumbers { get => GetValue(ShowLineNumbersProperty); set => SetValue(ShowLineNumbersProperty, value); }
@@ -107,6 +110,7 @@ public sealed partial class NeoEditor : ILogicalScrollable
     private double LineHeight => Math.Max(FontSize * 1.35, 1);
     private double TextLeft => ShowLineNumbers ? Padding * 3 + FontSize * 0.68 * LineCount.ToString().Length : Padding;
     private double WidthForText => Math.Max(1, Bounds.Width - TextLeft - Padding);
+    // Classic EDIT leaves one visible row of overlap between pages.
     private int PageRows => Math.Max(1, (int)(Bounds.Height / LineHeight) - 1);
 
     public bool CanHorizontallyScroll { get; set; } = true;
@@ -137,7 +141,11 @@ public sealed partial class NeoEditor : ILogicalScrollable
         }
     }
 
-    public void RaiseScrollInvalidated(EventArgs e) => ScrollInvalidated?.Invoke(this, e);
+    public void RaiseScrollInvalidated(EventArgs e)
+    {
+        ScrollInvalidated?.Invoke(this, e);
+        QueueMatchHighlights(viewportChanged: true);
+    }
     public bool BringIntoView(Control target, Rect targetRect) => false;
     public Control? GetControlInDirection(NavigationDirection direction, Control? from) => null;
 
@@ -162,15 +170,21 @@ public sealed partial class NeoEditor : ILogicalScrollable
         if (change.Property == FontFamilyProperty || change.Property == FontSizeProperty || change.Property == EnableFontLigaturesProperty ||
             change.Property == FontStyleProperty || change.Property == FontWeightProperty ||
             change.Property == WordWrapProperty || change.Property == ShowLineNumbersProperty ||
-            change.Property == ForegroundProperty || change.Property == LanguageProperty ||
+            change.Property == LanguageProperty ||
             change.Property == RightToLeftReadingOrderProperty || change.Property == PreferRightToLeftForNeutralTextProperty ||
-            change.Property == ShowUnicodeControlsProperty || change.Property == ShowAllCharactersProperty ||
-            change.Property == ThemeVariantScope.ActualThemeVariantProperty)
+            change.Property == ShowUnicodeControlsProperty || change.Property == ShowAllCharactersProperty)
         {
             if (HasColumnSelection && !CanSelectColumns) MoveSelection(_caretOffset, _caretOffset);
             _preferredCaretX = null;
             InvalidateDocumentLayout();
             EnsureCaretVisible();
+        }
+        else if (change.Property == PaletteProperty || change.Property == ForegroundProperty ||
+            change.Property == ThemeVariantScope.ActualThemeVariantProperty)
+        {
+            // Colors do not change line geometry or the current scroll position.
+            ClearCachedLineLayouts();
+            InvalidateVisual();
         }
         else if (change.Property == BackgroundProperty || change.Property == SelectionBrushProperty)
             InvalidateVisual();
@@ -183,6 +197,20 @@ public sealed partial class NeoEditor : ILogicalScrollable
             }
             SetCurrentValue(InputMethod.IsInputMethodEnabledProperty, !IsReadOnly);
         }
+        if (change.Property == HighlightMatchingPairsProperty || change.Property == HighlightSelectionMatchesProperty ||
+            change.Property == LanguageProperty)
+        {
+            if (change.Property == LanguageProperty) _matchedPair = null;
+            QueueMatchHighlights();
+            InvalidateVisual();
+        }
+    }
+
+    private void ClearCachedLineLayouts()
+    {
+        foreach (var entry in _layouts.Values) entry.Layout.Dispose();
+        _layouts.Clear();
+        _layoutOrder.Clear();
     }
 
     private void InvalidateDocumentLayout(int start = 0, int oldLast = -1, int oldCount = 0)
@@ -193,9 +221,7 @@ public sealed partial class NeoEditor : ILogicalScrollable
         _layoutLeft = TextLeft;
         if (oldLast < start || gutterChanged)
         {
-            foreach (var entry in _layouts.Values) entry.Layout.Dispose();
-            _layouts.Clear();
-            _layoutOrder.Clear();
+            ClearCachedLineLayouts();
             _maxWidth = 0;
             _widestLine = -1;
             _wrappedMetrics = WordWrap ? new(LineCount) : null;
@@ -367,7 +393,7 @@ public sealed partial class NeoEditor : ILogicalScrollable
             maxWidth: WordWrap ? WidthForText : double.PositiveInfinity,
             lineHeight: LineHeight,
             textStyleOverrides: SyntaxMatcher.GetOverrides(text, Language, typeface, features, FontSize,
-                ActualThemeVariant == ThemeVariant.Dark));
+                ActualThemeVariant == ThemeVariant.Dark, Palette));
     }
 
     private FlowDirection DirectionOf(string text)
@@ -471,11 +497,14 @@ public sealed partial class NeoEditor : ILogicalScrollable
         int selectionEnd = selectionStart + SelectionLength;
         var (caretLine, caretColumn) = _doc.GetLineColumnFromOffset(_caretOffset);
         var selectionBrush = SelectionBrush;
-        var selectionOutline = ActualThemeVariant != ThemeVariant.Dark && !IsSet(SelectionBrushProperty)
-            ? LightSelectionOutline : null;
+        var selectionOutline = IsSet(SelectionBrushProperty) ? null :
+            Palette?.SelectionOutline ?? (ActualThemeVariant != ThemeVariant.Dark ? LightSelectionOutline : null);
         var passiveMatches = PassiveSearchMatches;
         var activeMatch = ActiveSearchMatch;
+        var occurrences = SelectedOccurrences;
+        var pair = MatchedPair;
         int firstPassive = 0;
+        int firstOccurrence = 0;
 
         using (context.PushClip(new Rect(TextLeft, 0, Math.Max(0, Bounds.Width - TextLeft), Bounds.Height)))
         {
@@ -485,6 +514,10 @@ public sealed partial class NeoEditor : ILogicalScrollable
                 int start = _doc.GetOffsetFromLineColumn(line, 0);
                 var origin = new Point(TextLeft + LeadingPadding(row) - Offset.X, TopOfLine(line) - Offset.Y);
                 DrawInlineDecorations(context, row, origin, start);
+                if (occurrences.Count != 0)
+                    DrawOccurrenceHighlights(context, row, origin, start, occurrences, ref firstOccurrence, selectionBrush);
+                if (pair is { } bracketsOrTags)
+                    DrawPairHighlights(context, row, origin, start, bracketsOrTags);
                 while (firstPassive < passiveMatches.Count &&
                     passiveMatches[firstPassive].Start + passiveMatches[firstPassive].Length < start)
                     firstPassive++;
@@ -667,7 +700,7 @@ public sealed partial class NeoEditor : ILogicalScrollable
         Offset = new Vector(Offset.X, TopOfLine(line) - Bounds.Height / 2);
     }
 
-    private void MoveVertical(int rows, bool selecting)
+    private void MoveVertical(int rows, bool selecting, bool scrollPage = false)
     {
         var (line, column) = _doc.GetLineColumnFromOffset(_caretOffset);
         var row = GetLineLayout(line);
@@ -689,6 +722,7 @@ public sealed partial class NeoEditor : ILogicalScrollable
         for (int i = 0; i < target; i++) y += row.Layout.TextLines[i].Height;
         y += row.Layout.TextLines[target].Height / 2;
         int offset = HitRow(line, row, _preferredCaretX.Value, y, out bool rowEnd, out _);
+        if (scrollPage) Offset += new Vector(0, rows * LineHeight);
         MoveSelection(selecting ? _anchorOffset : offset, offset, keepPreferredX: true, wrappedRowEnd: rowEnd);
     }
 
@@ -722,9 +756,8 @@ public sealed partial class NeoEditor : ILogicalScrollable
         if (e.Handled || !point.Properties.IsLeftButtonPressed) return;
         _inputMethod.Reset();
         Focus();
-        if (e.KeyModifiers == LinkModifier && WebLinkRequested is { } request && HitWebLink(point.Position) is { } link)
+        if (e.KeyModifiers == LinkModifier && ActivateLink(point.Position))
         {
-            request(this, link.Uri);
             e.Handled = true;
             return;
         }
@@ -771,8 +804,9 @@ public sealed partial class NeoEditor : ILogicalScrollable
     {
         base.OnPointerMoved(e);
         _lastLinkPoint = e.GetPosition(this);
+        _linkModifierDown = e.KeyModifiers == LinkModifier;
         if (_selectionPointer == null)
-            SetHoveredLink(e.KeyModifiers == LinkModifier ? HitWebLink(_lastLinkPoint.Value) : null);
+            RefreshLinkHover();
         if (e.Pointer != _selectionPointer) return;
         _lastDragPoint = e.GetPosition(this);
         UpdateDragSelection();

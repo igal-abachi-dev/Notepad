@@ -3,6 +3,7 @@ using Avalonia.Media;
 using Avalonia.Styling;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 
 namespace Notepad.NeoEdit;
 
@@ -15,6 +16,7 @@ public sealed partial class NeoEditor
     private IReadOnlyList<(int Start, int Length)> _passiveSearchMatches = [];
     private long _searchPreviewRevision = -1;
     private (int Start, int Length, long Revision, long Selection)? _activeSearchMatch;
+    private long _highlightDrawingFailure = -1;
 
     internal IReadOnlyList<(int Start, int Length)> PassiveSearchMatches =>
         _searchPreviewRevision == DocumentVersion ? _passiveSearchMatches : [];
@@ -34,6 +36,7 @@ public sealed partial class NeoEditor
     {
         if (_activeSearchMatch == null) return;
         _activeSearchMatch = null;
+        QueueMatchHighlights();
         InvalidateVisual();
     }
 
@@ -90,31 +93,43 @@ public sealed partial class NeoEditor
         (int Start, int Length) match, bool active)
     {
         bool dark = ActualThemeVariant == ThemeVariant.Dark;
-        IBrush? fill = active ? null : dark ? DarkSearchFill : LightSearchFill;
-        Pen? outline = active ? dark ? DarkSearchOutline : LightSearchOutline : null;
+        var palette = Palette;
+        IBrush? fill = active ? null : palette?.SearchFill ?? (dark ? DarkSearchFill : LightSearchFill);
+        Pen? outline = active ? palette?.SearchOutline ?? (dark ? DarkSearchOutline : LightSearchOutline) : null;
         DrawTextDecoration(context, row, origin, lineStart, match, fill, outline);
     }
 
     private void DrawTextDecoration(DrawingContext context, LineLayout row, Point origin, int lineStart,
         (int Start, int Length) match, IBrush? fill, Pen? outline)
     {
+        if (_highlightDrawingFailure == DocumentVersion || (uint)match.Start > (uint)TextLength ||
+            (uint)match.Length > (uint)(TextLength - match.Start)) return;
+
         int lineEnd = lineStart + row.Length;
         int matchEnd = match.Start + match.Length;
         if (match.Start > lineEnd || (match.Length == 0 ? matchEnd < lineStart : matchEnd <= lineStart)) return;
 
-        int from = row.ToVisual(Math.Max(match.Start, lineStart) - lineStart);
-        int to = row.ToVisual(Math.Min(matchEnd, lineEnd) - lineStart);
-        if (from < to)
+        try
         {
-            foreach (var rect in row.Layout.HitTestTextRange(from, to - from))
-                context.DrawRectangle(fill, outline, rect.Translate(origin - default(Point)));
-        }
+            int from = row.ToVisual(Math.Max(match.Start, lineStart) - lineStart);
+            int to = row.ToVisual(Math.Min(matchEnd, lineEnd) - lineStart);
+            if (from < to)
+            {
+                foreach (var rect in row.Layout.HitTestTextRange(from, to - from))
+                    context.DrawRectangle(fill, outline, rect.Translate(origin - default(Point)));
+            }
 
-        if (from == to || matchEnd > lineEnd)
+            if (from == to || matchEnd > lineEnd)
+            {
+                var position = row.Layout.HitTestTextPosition(to);
+                context.DrawRectangle(fill ?? outline?.Brush, null,
+                    new Rect(origin.X + position.X, origin.Y + position.Y, outline != null ? 2 : 3, LineHeight));
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            var position = row.Layout.HitTestTextPosition(to);
-            context.DrawRectangle(fill ?? outline?.Brush, null,
-                new Rect(origin.X + position.X, origin.Y + position.Y, outline != null ? 2 : 3, LineHeight));
+            _highlightDrawingFailure = DocumentVersion;
+            Trace.TraceWarning("Editor highlight drawing failed: {0}", ex.GetType().Name);
         }
     }
 }

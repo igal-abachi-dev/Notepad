@@ -102,6 +102,7 @@ public partial class MainWindowViewModel
 
     internal void ReleaseAfterWindowClosed()
     {
+        StopAutoSave();
         _draftTimer?.Stop();
         StopSearchPreview();
         _ = ReleaseDocumentDraftAsync(Document, discard: !Document.IsModified);

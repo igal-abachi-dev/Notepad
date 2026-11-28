@@ -160,7 +160,11 @@ public partial class MainWindowViewModel
         }
     }
 
-    public async Task<bool> LoadFileAsync(string path, FileEncodingType? requestedEncoding = null, bool appendLog = true)
+    public Task<bool> LoadFileAsync(string path, FileEncodingType? requestedEncoding = null, bool appendLog = true) =>
+        LoadFileCoreAsync(path, requestedEncoding, appendLog, expectedVersion: null);
+
+    private async Task<bool> LoadFileCoreAsync(string path, FileEncodingType? requestedEncoding, bool appendLog,
+        FileVersion? expectedVersion)
     {
         var previousDocument = Document;
         long previousVersion = _editVersion;
@@ -176,7 +180,7 @@ public partial class MainWindowViewModel
             {
                 file = await _fileService.ReadDocumentForEditorAsync(path, requestedEncoding, windowsOnly, ConfirmLargeFileAsync);
             }
-            catch (DecoderFallbackException) when (IsCurrent() && OwnerWindow is { IsVisible: true })
+            catch (DecoderFallbackException) when (expectedVersion == null && IsCurrent() && OwnerWindow is { IsVisible: true })
             {
                 var choice = await ShowMessageAsync("Invalid text encoding",
                     $"{Path.GetFileName(path)} contains invalid bytes for this encoding. Open an untitled copy with replacement characters? " +
@@ -190,12 +194,26 @@ public partial class MainWindowViewModel
         catch (Exception ex) when (IsFileError(ex))
         {
             if (!IsCurrent()) return false;
+            if (expectedVersion != null)
+            {
+                UpdateStatus();
+                StatusText += "    The definition could not be opened.";
+                ResetDefinitionLookup();
+                return false;
+            }
             var hint = ex is DecoderFallbackException ? " Use File > Open with Encoding to select another encoding." : "";
             await ShowErrorAsync($"Cannot open {Path.GetFileName(path)}. {ex.Message}{hint}");
             return false;
         }
 
         if (file == null || !IsCurrent()) return false;
+        if (expectedVersion != null && file.Version != expectedVersion)
+        {
+            UpdateStatus();
+            StatusText += "    The definition changed on disk. Try again.";
+            ResetDefinitionLookup();
+            return false;
+        }
         _pendingLogAppend = appendLog && !openedCopy && file.Content.StartsWith(".LOG", StringComparison.Ordinal)
             ? $"\r\n{FormatTimeDate(_timeProvider.GetLocalNow().DateTime)}\r\n" : null;
         var encodingType = openedCopy ? FileEncodingType.UTF8 : file.EncodingType;
@@ -401,10 +419,11 @@ public partial class MainWindowViewModel
     }
 
     private async Task<bool> SaveRevisionAsync(DocumentModel original, string path, FileEncodingType encoding,
-        HardLinkSaveTarget? approvedLink, bool createNew, bool asAdministrator = false)
+        HardLinkSaveTarget? approvedLink, bool createNew, bool asAdministrator = false, bool automatic = false)
     {
         if (Document != original || EditorControl is not { } editor) return false;
         long revision = editor.CaptureSaveRevision();
+        long editVersion = editor.DocumentVersion;
         string content = editor.GetText();
         var lineEnding = original.LineEnding;
         var pendingEncoding = original.SaveEncodingType;
@@ -417,17 +436,26 @@ public partial class MainWindowViewModel
         {
             var expected = !original.IsUntitled && SettingsService.PathComparer.Equals(original.FilePath, path)
                 ? original.SavedFileVersion : null;
+            if (automatic && (expected == null || !CanAutoSave(original) || EditorControl != editor ||
+                editor.DocumentVersion != editVersion || original.SaveEncodingType != encoding)) return false;
             var fileVersion = asAdministrator
                 ? await ElevatedSave.SaveAsync(_fileService, path, content, encoding, lineEnding, expected ?? throw new FileChangedException())
                 : approvedLink is { } approved
                     ? await _fileService.CommitHardLinkedFileAsync(path, content, encoding, expected, approved)
                     : createNew
                         ? await _fileService.CommitNewFileAsync(path, content, encoding)
-                        : await _fileService.CommitFileAsync(path, content, encoding, lineEnding, expected);
+                        : automatic
+                            ? await Task.Run(() => _fileService.CommitFileAsync(path, content, encoding, lineEnding, expected))
+                            : await _fileService.CommitFileAsync(path, content, encoding, lineEnding, expected);
             if (fileVersion == null) return false;
             if (Document != original || EditorControl != editor) return true;
             StopFollowingFile();
             editor.MarkSaved(revision);
+            if (expected == null)
+            {
+                original.AutoSaveEnabled = false;
+                StopAutoSave();
+            }
             original.FilePath = path;
             original.IsUntitled = false;
             original.IsReadOnlyFile = asAdministrator;
@@ -436,13 +464,17 @@ public partial class MainWindowViewModel
             original.Encoding = _fileService.GetEncoding(encoding);
             original.SavedFileVersion = fileVersion;
             UpdateDocumentModified();
-            RefreshLanguage();
+            AutoSaveWarning = null;
+            UpdateFileLanguage(content);
             NotifyEditorAppearance();
             UpdateRunScriptAvailability();
             OnPropertyChanged(nameof(Document));
             UpdateEncodingDisplay();
-            AddRecentFile(path);
-            PersistSettings();
+            if (!automatic)
+            {
+                AddRecentFile(path);
+                PersistSettings();
+            }
             if (original.IsModified)
             {
                 original.DraftVersion = -1;
@@ -468,7 +500,9 @@ public partial class MainWindowViewModel
     {
         if (_saveDecisionPending || _savePickerPending || _hardLinkPromptPending) return false;
         _saveDecisionPending = true;
+        StopAutoSave();
         var original = Document;
+        bool canceled = false;
         try
         {
             while (_saveIdle is { } idle)
@@ -479,13 +513,18 @@ public partial class MainWindowViewModel
             var result = await SaveChangesDialog.AskAsync(owner, original.FileName);
             if (Document != original) return false;
             if (result == DialogChoice.Yes) return await SaveCurrentDocumentAsync() && Document == original && !original.IsModified;
-            if (result != DialogChoice.No) return false;
+            if (result != DialogChoice.No)
+            {
+                canceled = true;
+                return false;
+            }
             if (discardDraft) await ReleaseDocumentDraftAsync(original, discard: true);
             return true;
         }
         finally
         {
             _saveDecisionPending = false;
+            if (canceled) ScheduleAutoSave();
         }
     }
 

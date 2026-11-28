@@ -45,6 +45,8 @@ internal static partial class ReleaseSmokeTest
             log += Environment.NewLine + "A read-only file remained editable and Save As preserved the original.";
             await ExerciseTailFileAsync(window, directory);
             log += Environment.NewLine + "Tail File followed an append without marking the document modified.";
+            await ExerciseNavigationAsync(window, directory);
+            log += Environment.NewLine + "Duplicate, whitespace cleanup, Go to Definition, and Navigate Back passed.";
             VerifyUnicodeSearch();
             log += Environment.NewLine + "Find Previous and Replace All passed with locale-specific matches and protected Unicode text.";
             if (OperatingSystem.IsWindows())
@@ -209,6 +211,38 @@ internal static partial class ReleaseSmokeTest
         Require(vm.EditorControl?.Text == "first\nsecond\n" && vm.EditorControl.CaretOffset == vm.EditorControl.TextLength &&
             !vm.Document.IsModified, "Tail File displays the append and follows the end.");
         await vm.ToggleTailFileCommand.ExecuteAsync(null);
+        await vm.NewFileCommand.ExecuteAsync(null);
+    }
+
+    private static async Task ExerciseNavigationAsync(MainWindow window, string directory)
+    {
+        var vm = window.ViewModel;
+        var editor = vm.EditorControl!;
+        editor.LoadDocument("    text  ");
+        vm.TrimTrailingSpacesCommand.Execute(null);
+        vm.SpacesToTabsCommand.Execute(null);
+        editor.SetSelection(1, 4);
+        vm.DuplicateTextCommand.Execute(null);
+        Require(editor.Text == "\ttexttext", "Duplicate and whitespace commands apply their respective edits.");
+        editor.Undo();
+        editor.Undo();
+        editor.Undo();
+        Require(editor.Text == "    text  ", "Each command takes one undo.");
+
+        string folder = Path.Combine(directory, $"definition-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        string path = Path.Combine(folder, "caller.py");
+        string destination = Path.Combine(folder, "definition.py");
+        await File.WriteAllTextAsync(path, "run()");
+        await File.WriteAllTextAsync(destination, "# An example\n\ndef run():\n    pass");
+        Require(await vm.LoadFileAsync(path), "The definition fixture opened.");
+        editor.CaretOffset = 3;
+        Require(editor.DefinitionLinkRequested?.Invoke(0) == true, "Definition lookup started.");
+        for (int attempt = 0; attempt < 150 && !vm.NavigateBackCommand.CanExecute(null); attempt++) await Task.Delay(20);
+        Require(vm.Document.FilePath == destination && editor.CaretOffset == editor.Text.IndexOf("run", StringComparison.Ordinal),
+            "Lookup opens the definition at its exact offset.");
+        await vm.NavigateBackCommand.ExecuteAsync(null);
+        Require(vm.Document.FilePath == path && editor.CaretOffset == 3, "Navigate Back restores the previous file and caret.");
         await vm.NewFileCommand.ExecuteAsync(null);
     }
 

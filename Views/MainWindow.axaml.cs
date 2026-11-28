@@ -4,11 +4,15 @@ using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
+using NotepadAvalonia.Models;
+using NotepadAvalonia.Services;
 using NotepadAvalonia.ViewModels;
 using System;
 using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -23,6 +27,7 @@ public partial class MainWindow : Window
     private bool _closeDecisionPending;
     private bool _closeApproved;
     private bool _systemCloseApproved;
+    private long? _lastEditChordStarted;
     private PixelPoint _normalPosition;
     private Size _normalSize;
     private NativeMenu? _macRecentFiles;
@@ -32,6 +37,17 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        foreach (var (theme, header) in NotepadThemes.Choices)
+        {
+            ThemeMenu.Items.Add(new MenuItem
+            {
+                Header = header,
+                CommandParameter = theme,
+                ToggleType = MenuItemToggleType.Radio,
+                GroupName = "Theme"
+            });
+            if (theme == EditorTheme.Dark) ThemeMenu.Items.Add(new Separator());
+        }
         if (OperatingSystem.IsMacOS())
         {
             foreach (var binding in KeyBindings.ToArray())
@@ -82,6 +98,30 @@ public partial class MainWindow : Window
         };
         AddHandler(DragDrop.DragOverEvent, OnDragOver);
         AddHandler(DragDrop.DropEvent, OnDrop);
+        AddHandler(KeyDownEvent, OnLastEditChord, RoutingStrategies.Tunnel);
+        Editor.LostFocus += (_, _) => _lastEditChordStarted = null;
+    }
+
+    private void OnLastEditChord(object? sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.LeftCtrl or Key.RightCtrl or Key.LWin or Key.RWin) return;
+        long now = Environment.TickCount64;
+        bool pending = _lastEditChordStarted is { } started && now - started <= 2000;
+        _lastEditChordStarted = null;
+        bool mac = OperatingSystem.IsMacOS();
+        var primary = mac ? KeyModifiers.Meta : KeyModifiers.Control;
+        if (!Editor.IsFocused || e.KeyModifiers != primary || _viewModel == null) return;
+        if (e.Key == Key.K)
+        {
+            _lastEditChordStarted = now;
+            e.Handled = true;
+        }
+        // The native macOS application menu reserves Cmd+Q for Quit.
+        else if (e.Key == (mac ? Key.J : Key.Q) && pending)
+        {
+            if (_viewModel.GoToLastEditCommand.CanExecute(null)) _viewModel.GoToLastEditCommand.Execute(null);
+            e.Handled = true;
+        }
     }
 
     private void ConfigureMica(IPlatformSettings settings)
@@ -141,6 +181,8 @@ public partial class MainWindow : Window
 
     internal static KeyGesture ToMacGesture(KeyGesture gesture)
     {
+        if (gesture.Key == Key.Left && gesture.KeyModifiers == KeyModifiers.Alt)
+            return new(Key.OemOpenBrackets, KeyModifiers.Meta);
         if ((gesture.KeyModifiers & KeyModifiers.Control) == 0) return gesture;
         if (gesture.Key == Key.Y && gesture.KeyModifiers == KeyModifiers.Control)
             return new(Key.Z, KeyModifiers.Meta | KeyModifiers.Shift);
@@ -188,6 +230,7 @@ public partial class MainWindow : Window
     {
         if (_viewModel != null)
         {
+            _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
             _viewModel.RecentFiles.CollectionChanged -= OnRecentFilesChanged;
             _viewModel.OwnerWindow = null;
             _viewModel.DetachEditor();
@@ -198,6 +241,7 @@ public partial class MainWindow : Window
         {
             _viewModel.OwnerWindow = this;
             _viewModel.InitializeEditor(Editor);
+            _viewModel.PropertyChanged += OnViewModelPropertyChanged;
             _viewModel.RecentFiles.CollectionChanged += OnRecentFilesChanged;
             Width = _viewModel.Settings.WindowWidth;
             Height = _viewModel.Settings.WindowHeight;
@@ -205,7 +249,22 @@ public partial class MainWindow : Window
             _normalSize = new Size(Width, Height);
             _normalPosition = Position;
         }
+        UpdateThemeMenu();
         OnRecentFilesChanged(this, null);
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainWindowViewModel.CurrentTheme)) UpdateThemeMenu();
+    }
+
+    private void UpdateThemeMenu()
+    {
+        foreach (var item in ThemeMenu.Items.OfType<MenuItem>())
+        {
+            item.Command = _viewModel?.SetThemeCommand;
+            item.IsChecked = _viewModel != null && Equals(item.CommandParameter, _viewModel.CurrentTheme);
+        }
     }
 
     private void RememberPlacement()

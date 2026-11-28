@@ -2,7 +2,6 @@
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Media;
-using Avalonia.Styling;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Notepad.NeoEdit;
@@ -31,6 +30,7 @@ public partial class MainWindowViewModel : ObservableObject
     private FindReplaceDialog? _findReplaceDialog;
     private readonly TimeProvider _timeProvider;
     private long _editVersion;
+    private int? _lastEditOffset;
     private string _loadedContent = "";
     internal Window? OwnerWindow { get; set; }
 
@@ -49,9 +49,10 @@ public partial class MainWindowViewModel : ObservableObject
 
     private SyntaxLanguage? _languageOverride;
     private SyntaxLanguage _untitledLanguage;
+    private SyntaxLanguage _fileLanguage;
     public string LanguageLabel => LanguageName(CurrentLanguage);
     public string AutomaticLanguageLabel => $"Automatic ({LanguageName(DetectedLanguage)})";
-    private SyntaxLanguage DetectedLanguage => !Document.IsUntitled ? SyntaxMatcher.DetectLanguage(Document.FilePath) :
+    private SyntaxLanguage DetectedLanguage => !Document.IsUntitled ? _fileLanguage :
         Document.SuggestedExtension is { } extension ? SyntaxMatcher.DetectLanguage(extension) : _untitledLanguage;
 
     private static string LanguageName(SyntaxLanguage language) => language switch
@@ -69,6 +70,22 @@ public partial class MainWindowViewModel : ObservableObject
         SyntaxLanguage.Toml => "TOML",
         SyntaxLanguage.Yaml => "YAML",
         SyntaxLanguage.Log => "Structured Log",
+        SyntaxLanguage.VisualBasic => "Visual Basic / VBA",
+        SyntaxLanguage.Php => "PHP",
+        SyntaxLanguage.Fortran => "Fortran (Free Form)",
+        SyntaxLanguage.FortranFixed => "Fortran (Fixed Form)",
+        SyntaxLanguage.Matlab => "MATLAB",
+        SyntaxLanguage.Pascal => "Object Pascal",
+        SyntaxLanguage.Hcl => "HCL / Terraform",
+        SyntaxLanguage.ObjectiveC => "Objective-C",
+        SyntaxLanguage.Scss => "SCSS / Sass",
+        SyntaxLanguage.DotEnv => "Dotenv",
+        SyntaxLanguage.Regex => "Regular Expression",
+        SyntaxLanguage.WindowsResource => "Windows Resource Script",
+        SyntaxLanguage.ModuleDefinition => "Windows Module Definition",
+        SyntaxLanguage.GitIgnore => "Git Ignore",
+        SyntaxLanguage.Qml => "QML",
+        SyntaxLanguage.Solution => "Visual Studio Solution",
         _ => language.ToString()
     };
 
@@ -82,9 +99,14 @@ public partial class MainWindowViewModel : ObservableObject
 
     partial void OnDocumentChanged(DocumentModel value)
     {
+        _lastEditOffset = null;
+        GoToLastEditCommand.NotifyCanExecuteChanged();
+        StopAutoSave();
+        AutoSaveWarning = null;
         StopFollowingFile();
         _languageOverride = null;
         _untitledLanguage = SyntaxLanguage.Plain;
+        _fileLanguage = SyntaxMatcher.DetectLanguage(value.FilePath);
         RefreshLanguage();
         _artWordWrap = null;
         _artFontFamily = null;
@@ -94,9 +116,16 @@ public partial class MainWindowViewModel : ObservableObject
 
     private void RefreshLanguage()
     {
+        ResetDefinitionLookup();
         CurrentLanguage = _languageOverride ?? DetectedLanguage;
         OnPropertyChanged(nameof(AutomaticLanguageLabel));
         NotifyCommentAvailability();
+    }
+
+    private void UpdateFileLanguage(string content)
+    {
+        _fileLanguage = SyntaxMatcher.DetectLanguage(Document.FilePath, content.AsSpan());
+        RefreshLanguage();
     }
 
     private void UpdateUntitledLanguage()
@@ -173,6 +202,8 @@ public partial class MainWindowViewModel : ObservableObject
         editor.CaretMoved += OnEditorCaretMoved;
         editor.ZoomRequested += OnEditorZoomRequested;
         editor.WebLinkRequested += OnEditorWebLinkRequested;
+        editor.DefinitionLinkAt = GetDefinitionLinkAt;
+        editor.DefinitionLinkRequested = BeginDefinitionJump;
         editor.ScrollInvalidated += OnSearchViewportChanged;
         ResetEditor(_loadedContent);
         NotifyEditingAvailability();
@@ -181,12 +212,16 @@ public partial class MainWindowViewModel : ObservableObject
     internal void DetachEditor()
     {
         if (EditorControl is not { } editor) return;
+        StopAutoSave();
         StopFollowingFile();
         _loadedContent = editor.GetText();
         editor.TextChanged -= OnEditorTextChanged;
         editor.CaretMoved -= OnEditorCaretMoved;
         editor.ZoomRequested -= OnEditorZoomRequested;
         editor.WebLinkRequested -= OnEditorWebLinkRequested;
+        editor.DefinitionLinkAt = null;
+        editor.DefinitionLinkRequested = null;
+        ResetDefinitionLookup();
         editor.ScrollInvalidated -= OnSearchViewportChanged;
         StopSearchPreview();
         EditorControl = null;
@@ -196,6 +231,7 @@ public partial class MainWindowViewModel : ObservableObject
     private void ResetEditor(string content)
     {
         _loadedContent = content;
+        if (!Document.IsUntitled) UpdateFileLanguage(content);
         if (EditorControl == null) return;
 
         EditorControl.NewLine = Settings.WindowsOnlyLineEndings ? "\r\n" : Document.LineEnding switch
@@ -242,11 +278,19 @@ public partial class MainWindowViewModel : ObservableObject
     private void OnEditorTextChanged(object? sender, EventArgs e)
     {
         _editVersion++;
+        if (_definitionIndex != null) ResetDefinitionLookup();
+        if (!IsFollowingLog && EditorControl is { } editor)
+        {
+            bool firstEdit = _lastEditOffset == null;
+            _lastEditOffset = editor.CaretOffset;
+            if (firstEdit) GoToLastEditCommand.NotifyCanExecuteChanged();
+        }
         UpdateUntitledLanguage();
         UpdateDocumentModified();
         if (!Settings.WindowsOnlyLineEndings && EditorControl is { } active)
             SetDocumentLineEnding(active.NewLine);
         ScheduleDraftCheckpoint();
+        ScheduleAutoSave();
         UpdateStatus();
         QueueSearchPreview();
     }
@@ -257,6 +301,7 @@ public partial class MainWindowViewModel : ObservableObject
         bool modified = editor.IsModified || Document.EncodingType != Document.SaveEncodingType;
         if (Document.IsModified == modified) return;
         Document.IsModified = modified;
+        if (!modified) AutoSaveWarning = null;
         OnPropertyChanged(nameof(Document));
     }
 
@@ -265,31 +310,21 @@ public partial class MainWindowViewModel : ObservableObject
     private async void OnEditorWebLinkRequested(object? sender, Uri uri) => await LaunchAsync(uri.AbsoluteUri);
 
     public double EditorFontSize => Settings.FontSize * 96.0 / 72.0 * Settings.ZoomLevel / 100.0;
-    public bool IsSystemTheme => Settings.Theme == EditorTheme.System;
-    public bool IsLightTheme => Settings.Theme == EditorTheme.Light;
-    public bool IsDarkTheme => Settings.Theme == EditorTheme.Dark;
+    public EditorTheme CurrentTheme => Settings.Theme;
 
     [RelayCommand]
     private void SetTheme(EditorTheme theme)
     {
-        if (!Enum.IsDefined(theme)) return;
+        if (!Enum.IsDefined(theme) || Settings.Theme == theme) return;
         Settings.Theme = theme;
         ApplyTheme();
-        OnPropertyChanged(nameof(IsSystemTheme));
-        OnPropertyChanged(nameof(IsLightTheme));
-        OnPropertyChanged(nameof(IsDarkTheme));
+        OnPropertyChanged(nameof(CurrentTheme));
         PersistSettings();
     }
 
     internal void ApplyTheme()
     {
-        if (Application.Current is { } app)
-            app.RequestedThemeVariant = Settings.Theme switch
-            {
-                EditorTheme.Light => ThemeVariant.Light,
-                EditorTheme.Dark => ThemeVariant.Dark,
-                _ => ThemeVariant.Default
-            };
+        if (Application.Current is { } app) NotepadThemes.Apply(app, Settings.Theme);
     }
     public FontWeight EditorFontWeight => Settings.IsBold ? FontWeight.Bold : FontWeight.Normal;
     public FontStyle EditorFontStyle => Settings.IsItalic ? FontStyle.Italic : FontStyle.Normal;
@@ -558,12 +593,31 @@ public partial class MainWindowViewModel : ObservableObject
     public bool EditorWordWrap => ShowAnsiArt ? _artWordWrap ?? false : Settings.WordWrap;
     public string EditorFontFamily => ShowAnsiArt ? _artFontFamily ?? "Consolas, Lucida Console, DejaVu Sans Mono, Menlo, monospace" : Settings.FontFamily;
     public bool CanUseGoToLine => !EditorWordWrap;
+    private bool CanGoToLastEdit() => _lastEditOffset.HasValue && EditorControl != null;
+
+    [RelayCommand(CanExecute = nameof(CanGoToLastEdit))]
+    private void GoToLastEdit()
+    {
+        if (_lastEditOffset is not { } offset || EditorControl is not { } editor) return;
+        try
+        {
+            int previous = editor.CaretOffset;
+            editor.Focus();
+            editor.CaretOffset = Math.Clamp(offset, 0, editor.TextLength);
+            if (editor.CaretOffset != previous) RememberNavigation(new(Document, previous));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            ReportOptionalFeatureFailure("Go to Last Edit", ex, "Could not return to the last edit.");
+        }
+    }
 
     partial void OnSettingsChanged(EditorSettings? oldValue, EditorSettings newValue)
     {
         if (oldValue != null) oldValue.PropertyChanged -= OnEditorSettingsPropertyChanged;
         newValue.PropertyChanged += OnEditorSettingsPropertyChanged;
         NotifyEditorAppearance();
+        OnPropertyChanged(nameof(CurrentTheme));
     }
 
     private void OnEditorSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -714,6 +768,20 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private void ToggleMatchingPairs()
+    {
+        Settings.HighlightMatchingPairs = !Settings.HighlightMatchingPairs;
+        PersistSettings();
+    }
+
+    [RelayCommand]
+    private void ToggleSelectionMatches()
+    {
+        Settings.HighlightSelectionMatches = !Settings.HighlightSelectionMatches;
+        PersistSettings();
+    }
+
+    [RelayCommand]
     private void ToggleRightToLeft()
     {
         Settings.RightToLeft = !Settings.RightToLeft;
@@ -855,6 +923,13 @@ public partial class MainWindowViewModel : ObservableObject
         StatusText = $"Ln {CaretLine}, Col {CaretColumn} lines:{lines} (Pos {position})";
         if (IsFollowingLog) StatusText += "    Tailing file";
         else if (IsReadOnlyMode) StatusText += "    Read-only";
+    }
+
+    private void ReportOptionalFeatureFailure(string feature, Exception error, string message)
+    {
+        Trace.TraceWarning("{0} failed: {1}", feature, error.GetType().Name);
+        UpdateStatus();
+        StatusText += "    " + message;
     }
 
     public void SaveWindowPlacement(PixelPoint position, Size size)

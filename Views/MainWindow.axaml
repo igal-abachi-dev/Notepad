@@ -33,6 +33,7 @@
     <KeyBinding Gesture="Ctrl+V" Command="{Binding PasteCommand}" />
     <KeyBinding Gesture="Shift+Insert" Command="{Binding PasteCommand}" />
     <KeyBinding Gesture="Ctrl+A" Command="{Binding SelectAllCommand}" />
+    <KeyBinding Gesture="Ctrl+D" Command="{Binding DuplicateTextCommand}" />
     <KeyBinding Gesture="F5" Command="{Binding InsertDateTimeCommand}" />
     <KeyBinding Gesture="Ctrl+Shift+G" Command="{Binding InsertGuidCommand}" />
     <KeyBinding Gesture="Ctrl+E" Command="{Binding OpenSelectionInBrowserCommand}" />
@@ -43,6 +44,7 @@
     <KeyBinding Gesture="F3" Command="{Binding FindNextCommand}" />
     <KeyBinding Gesture="Shift+F3" Command="{Binding FindPreviousCommand}" />
     <KeyBinding Gesture="Ctrl+G" Command="{Binding GoToLineCommand}" />
+    <KeyBinding Gesture="Alt+Left" Command="{Binding NavigateBackCommand}" />
     <KeyBinding Gesture="Ctrl+OemPlus" Command="{Binding ZoomInCommand}" />
     <KeyBinding Gesture="Ctrl+Shift+OemPlus" Command="{Binding ZoomInCommand}" />
     <KeyBinding Gesture="Ctrl+Add" Command="{Binding ZoomInCommand}" />
@@ -68,6 +70,8 @@
         <MenuItem x:Name="RecentMenu" Header="_Recent Files" />
         <MenuItem Header="_Save" Command="{Binding SaveFileCommand}" InputGesture="Ctrl+S" />
         <MenuItem Header="Save _As..." Command="{Binding SaveFileAsCommand}" InputGesture="Ctrl+Shift+S" />
+        <MenuItem Header="A_uto Save" Command="{Binding ToggleAutoSaveCommand}" ToggleType="CheckBox"
+                  IsEnabled="{Binding !Document.IsUntitled}" IsChecked="{Binding Document.AutoSaveEnabled, Mode=OneWay}" />
         <MenuItem Header="_Run Script" Command="{Binding RunScriptCommand}" IsVisible="{Binding CanRunScript}" />
         <MenuItem Header="_Default Encoding..." Command="{Binding ChangeDefaultEncodingCommand}"
                   AutomationProperties.AutomationId="DefaultEncodingMenu" />
@@ -85,6 +89,7 @@
         <MenuItem Header="_Copy" Command="{Binding CopyCommand}" InputGesture="Ctrl+C" />
         <MenuItem Header="_Paste" Command="{Binding PasteCommand}" InputGesture="Ctrl+V" />
         <MenuItem Header="De_lete" Command="{Binding DeleteCommand}" InputGesture="Delete" />
+        <MenuItem Header="Duplicate Line or Selection" Command="{Binding DuplicateTextCommand}" InputGesture="Ctrl+D" />
         <Separator />
         <MenuItem Header="Search with _Google" Command="{Binding OpenSelectionInBrowserCommand}" InputGesture="Ctrl+E" />
         <MenuItem Header="_Find..." Command="{Binding ShowFindDialogCommand}" InputGesture="Ctrl+F" />
@@ -92,6 +97,8 @@
         <MenuItem Header="Find Pre_vious" Command="{Binding FindPreviousCommand}" InputGesture="Shift+F3" />
         <MenuItem Header="Re_place..." Command="{Binding ShowReplaceDialogCommand}" InputGesture="Ctrl+H" />
         <MenuItem Header="_Go To..." Command="{Binding GoToLineCommand}" InputGesture="Ctrl+G" />
+        <MenuItem Header="Go to Last _Edit" Command="{Binding GoToLastEditCommand}" />
+        <MenuItem Header="Navigate _Back" Command="{Binding NavigateBackCommand}" InputGesture="Alt+Left" />
         <Separator />
         <MenuItem Header="Select _All" Command="{Binding SelectAllCommand}" InputGesture="Ctrl+A" />
         <MenuItem Header="Time/_Date" Command="{Binding InsertDateTimeCommand}" InputGesture="F5" />
@@ -106,6 +113,11 @@
           <MenuItem Header="camelCase" Command="{Binding ApplyTextToolCommand}" CommandParameter="CamelCase" />
         </MenuItem>
         <Separator />
+        <MenuItem Header="_Whitespace">
+          <MenuItem Header="Trim Trailing Spaces" Command="{Binding TrimTrailingSpacesCommand}" />
+          <MenuItem Header="Tabs to Spaces" Command="{Binding TabsToSpacesCommand}" />
+          <MenuItem Header="Spaces to Tabs" Command="{Binding SpacesToTabsCommand}" />
+        </MenuItem>
         <MenuItem Header="Convert / _Encode">
           <MenuItem Header="Base64">
             <MenuItem Header="Encode" Command="{Binding ApplyTextToolCommand}" CommandParameter="Base64Encode" />
@@ -179,14 +191,7 @@
                   IsChecked="{Binding Settings.RightToLeft, Mode=OneWay}" />
       </MenuItem>
       <MenuItem Header="_View">
-        <MenuItem Header="_Theme">
-          <MenuItem Header="_System" ToggleType="Radio" GroupName="Theme" IsChecked="{Binding IsSystemTheme, Mode=OneWay}"
-                    Command="{Binding SetThemeCommand}" CommandParameter="{x:Static models:EditorTheme.System}" />
-          <MenuItem Header="_Light" ToggleType="Radio" GroupName="Theme" IsChecked="{Binding IsLightTheme, Mode=OneWay}"
-                    Command="{Binding SetThemeCommand}" CommandParameter="{x:Static models:EditorTheme.Light}" />
-          <MenuItem Header="_Dark" ToggleType="Radio" GroupName="Theme" IsChecked="{Binding IsDarkTheme, Mode=OneWay}"
-                    Command="{Binding SetThemeCommand}" CommandParameter="{x:Static models:EditorTheme.Dark}" />
-        </MenuItem>
+        <MenuItem x:Name="ThemeMenu" Header="_Theme" />
         <MenuItem Header="_Zoom">
           <MenuItem Header="Zoom _In" Command="{Binding ZoomInCommand}" InputGesture="Ctrl+OemPlus" />
           <MenuItem Header="Zoom _Out" Command="{Binding ZoomOutCommand}" InputGesture="Ctrl+OemMinus" />
@@ -196,6 +201,10 @@
                   IsChecked="{Binding Settings.ShowStatusBar, Mode=OneWay}" />
         <MenuItem Header="_Line Numbers" Command="{Binding ToggleLineNumbersCommand}" ToggleType="CheckBox"
                   IsChecked="{Binding Settings.ShowLineNumbers, Mode=OneWay}" />
+        <MenuItem Header="Highlight Matching _Brackets and Tags" Command="{Binding ToggleMatchingPairsCommand}" ToggleType="CheckBox"
+                  IsChecked="{Binding Settings.HighlightMatchingPairs, Mode=OneWay}" />
+        <MenuItem Header="Highlight Selection _Matches" Command="{Binding ToggleSelectionMatchesCommand}" ToggleType="CheckBox"
+                  IsChecked="{Binding Settings.HighlightSelectionMatches, Mode=OneWay}" />
         <MenuItem Header="Show _All Characters" Command="{Binding ToggleShowAllCharactersCommand}"
                   ToggleType="CheckBox" IsChecked="{Binding Settings.ShowAllCharacters, Mode=OneWay}" />
         <MenuItem Header="Inspect _Characters..." Command="{Binding InspectCharactersCommand}" />
@@ -278,32 +287,77 @@
               <MenuItem Header="Python" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Python}" />
               <MenuItem Header="SQL" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Sql}" />
               <MenuItem Header="XML" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Xml}" />
-              <MenuItem Header="More Code Languages">
-                <MenuItem Header="TypeScript" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.TypeScript}" />
-                <MenuItem Header="Go" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Go}" />
+              <MenuItem Header="Systems Languages">
+                <MenuItem Header="Assembly" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Assembly}" />
                 <MenuItem Header="C" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.C}" />
                 <MenuItem Header="C++" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Cpp}" />
+                <MenuItem Header="Go" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Go}" />
+                <MenuItem Header="Nim" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Nim}" />
+                <MenuItem Header="Objective-C" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.ObjectiveC}" />
                 <MenuItem Header="Rust" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Rust}" />
+                <MenuItem Header="Zig" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Zig}" />
+              </MenuItem>
+              <MenuItem Header="Application Languages">
+                <MenuItem Header="Dart" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Dart}" />
+                <MenuItem Header="Elixir" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Elixir}" />
+                <MenuItem Header="Elm" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Elm}" />
                 <MenuItem Header="Java" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Java}" />
                 <MenuItem Header="Kotlin" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Kotlin}" />
-                <MenuItem Header="Elixir" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Elixir}" />
+                <MenuItem Header="Object Pascal" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Pascal}" />
+                <MenuItem Header="Scala" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Scala}" />
+                <MenuItem Header="Swift" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Swift}" />
+                <MenuItem Header="TypeScript" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.TypeScript}" />
+                <MenuItem Header="Visual Basic / VBA" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.VisualBasic}" />
+              </MenuItem>
+              <MenuItem Header="Scripting Languages">
+                <MenuItem Header="Crystal" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Crystal}" />
+                <MenuItem Header="Lua" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Lua}" />
+                <MenuItem Header="Perl" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Perl}" />
+                <MenuItem Header="PHP" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Php}" />
+                <MenuItem Header="Ruby" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Ruby}" />
+              </MenuItem>
+              <MenuItem Header="Scientific Languages">
+                <MenuItem Header="Fortran (Fixed Form)" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.FortranFixed}" />
+                <MenuItem Header="Fortran (Free Form)" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Fortran}" />
+                <MenuItem Header="Julia" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Julia}" />
+                <MenuItem Header="MATLAB" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Matlab}" />
+                <MenuItem Header="Mojo" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Mojo}" />
+                <MenuItem Header="R" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.R}" />
               </MenuItem>
               <MenuItem Header="Config and Logs">
+                <MenuItem Header="Dotenv" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.DotEnv}" />
+                <MenuItem Header="HCL / Terraform" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Hcl}" />
                 <MenuItem Header="INI" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Ini}" />
                 <MenuItem Header="TOML" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Toml}" />
                 <MenuItem Header="YAML" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Yaml}" />
                 <MenuItem Header="Structured Log" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Log}" />
               </MenuItem>
               <MenuItem Header="Markup and Styles">
+                <MenuItem Header="Astro" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Astro}" />
+                <MenuItem Header="GraphQL" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.GraphQL}" />
+                <MenuItem Header="Jinja" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Jinja}" />
+                <MenuItem Header="Less" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Less}" />
+                <MenuItem Header="QML" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Qml}" />
+                <MenuItem Header="SCSS / Sass" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Scss}" />
+                <MenuItem Header="Slint" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Slint}" />
+                <MenuItem Header="Svelte" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Svelte}" />
+                <MenuItem Header="Vue" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Vue}" />
                 <MenuItem Header="Markdown" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Markdown}" />
                 <MenuItem Header="CSS" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Css}" />
                 <MenuItem Header="TeX" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.TeX}" />
               </MenuItem>
               <MenuItem Header="Shell and Build Files">
+                <MenuItem Header="Diff" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Diff}" />
+                <MenuItem Header="Makefile" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Makefile}" />
+                <MenuItem Header="Git Ignore" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.GitIgnore}" />
+                <MenuItem Header="Windows Resource Script" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.WindowsResource}" />
+                <MenuItem Header="Windows Module Definition" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.ModuleDefinition}" />
+                <MenuItem Header="Visual Studio Solution" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Solution}" />
                 <MenuItem Header="Shell" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Shell}" />
                 <MenuItem Header="Dockerfile" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Dockerfile}" />
                 <MenuItem Header="CMake" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.CMake}" />
               </MenuItem>
+              <MenuItem Header="Regular Expression" Command="{Binding SetLanguageCommand}" CommandParameter="{x:Static neo:SyntaxLanguage.Regex}" />
             </MenuFlyout>
           </Button.Flyout>
         </Button>
@@ -315,6 +369,8 @@
     <StackPanel DockPanel.Dock="Bottom" Background="{DynamicResource SystemControlBackgroundAltHighBrush}">
       <TextBlock IsVisible="{Binding DraftWarning, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
                  Text="{Binding DraftWarning}" TextWrapping="Wrap" Padding="8,4" AutomationProperties.LiveSetting="Polite" />
+      <TextBlock IsVisible="{Binding AutoSaveWarning, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                 Text="{Binding AutoSaveWarning}" TextWrapping="Wrap" Padding="8,4" AutomationProperties.LiveSetting="Polite" />
       <TextBlock IsVisible="{Binding SettingsWarning, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
                  Text="{Binding SettingsWarning}" TextWrapping="Wrap" Padding="8,4" AutomationProperties.LiveSetting="Polite" />
     </StackPanel>
@@ -336,7 +392,10 @@
                      RightToLeftReadingOrder="{Binding Settings.RightToLeft}"
                      ShowUnicodeControls="{Binding Settings.ShowUnicodeControls}"
                      ShowAllCharacters="{Binding Settings.ShowAllCharacters}"
+                     HighlightMatchingPairs="{Binding Settings.HighlightMatchingPairs}"
+                     HighlightSelectionMatches="{Binding Settings.HighlightSelectionMatches}"
                      Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
+                     Palette="{DynamicResource NotepadEditorPalette}"
                      Foreground="{DynamicResource SystemControlForegroundBaseHighBrush}">
         <neo:NeoEditor.ContextMenu>
           <ContextMenu>

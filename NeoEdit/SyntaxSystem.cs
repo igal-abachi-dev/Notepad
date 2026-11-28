@@ -13,7 +13,11 @@ public enum SyntaxLanguage
 {
     Plain, CSharp, Json, Xml, Python, JavaScript, Html, Sql, PowerShell, Batch,
     TypeScript, Go, C, Cpp, Rust, Java, Kotlin, Elixir, Css, Markdown, Dockerfile, CMake, Shell, TeX,
-    Ini, Toml, Yaml, Log
+    Ini, Toml, Yaml, Log,
+    R, VisualBasic, Php, Fortran, FortranFixed, Perl, Matlab, Assembly, Swift, Pascal,
+    Hcl, Dart, Julia, Mojo, Zig, Ruby, Lua, Scala, ObjectiveC, Nim, Elm, Crystal,
+    Scss, Less, DotEnv, Makefile, GraphQL, Regex, WindowsResource, ModuleDefinition, GitIgnore,
+    Qml, Slint, Astro, Jinja, Solution, Diff, Svelte, Vue
 }
 
 internal static partial class SyntaxMatcher
@@ -28,8 +32,10 @@ internal static partial class SyntaxMatcher
 
     private sealed record Highlighter(Regex Pattern, Token[] Tokens);
 
+    private const string MarkupComment = @"<!--.*?-->";
+    private const string MarkupTag = @"</?[\w:.-]+|/?>";
     private static readonly Lazy<Highlighter> CoreXml = new(() => Build(
-        (Token.Comment, @"<!--.*?-->"), (Token.Keyword, @"</?[\w:.-]+|/?>"),
+        (Token.Comment, MarkupComment), (Token.Keyword, MarkupTag),
         (Token.String, DoubleQuoted + "|" + SingleQuoted)));
     private static Highlighter? GetCoreRules(SyntaxLanguage language) => language switch
     {
@@ -54,10 +60,12 @@ internal static partial class SyntaxMatcher
             (Token.Comment, @"//.*$|/\*.*?\*/"),
             (Token.Keyword, DoubleQuoted + @"(?=\s*:)"),
             (Token.String, DoubleQuoted), (Token.Number, Number + "|" + Words("true|false|null"))));
-    private static readonly Lazy<Highlighter> CorePython = new(() => Build(
-            (Token.Comment, "#.*$"), (Token.String, DoubleQuoted + "|" + SingleQuoted),
-            (Token.Keyword, Words("def|class|if|elif|else|while|for|in|return|import|from|as|try|except|finally|with|lambda|pass|break|continue|True|False|None")),
-            (Token.Number, Number)));
+    private const string PythonKeywords = "def|class|if|elif|else|while|for|in|return|import|from|as|try|except|finally|with|lambda|pass|break|continue|True|False|None|async|await|raise|yield|assert|match|case|and|or|not|is|global|nonlocal|del";
+    private static readonly Lazy<Highlighter> CorePython = new(() => PythonLike(PythonKeywords));
+
+    private static Highlighter PythonLike(string keywords) => Build(
+        (Token.Comment, "#.*$"), (Token.String, Quoted), (Token.Keyword, Words(keywords)),
+        (Token.Type, @"@[A-Za-z_]\w*"), (Token.Number, Number));
     private static readonly Lazy<Highlighter> CoreJavaScript = new(() => Build(
             (Token.Comment, "//.*$"), (Token.String, DoubleQuoted + "|" + SingleQuoted + @"|\x60(?:\\.|[^\\\x60])*\x60"),
             (Token.Keyword, Words("function|const|let|var|if|else|for|while|return|import|export|default|class|extends|new|this|async|await")),
@@ -86,7 +94,7 @@ internal static partial class SyntaxMatcher
         return new(regex, regex.GetGroupNames().Skip(1).Select(Enum.Parse<Token>).ToArray());
     }
 
-    public static SyntaxLanguage DetectLanguage(string? filePath)
+    public static SyntaxLanguage DetectLanguage(string? filePath, ReadOnlySpan<char> prefix = default)
     {
         if (string.IsNullOrEmpty(filePath) || filePath.Contains('\0')) return SyntaxLanguage.Plain;
         try
@@ -95,42 +103,104 @@ internal static partial class SyntaxMatcher
             if (name is "cmakelists.txt") return SyntaxLanguage.CMake;
             if (name is "dockerfile" or "containerfile" || name.StartsWith("dockerfile.", StringComparison.Ordinal) ||
                 name.StartsWith("containerfile.", StringComparison.Ordinal)) return SyntaxLanguage.Dockerfile;
-            if (name is "cargo.lock" or "poetry.lock" or "pipfile") return SyntaxLanguage.Toml;
-            if (name is ".bashrc" or ".bash_profile" or ".zshrc" or ".zprofile" or ".profile") return SyntaxLanguage.Shell;
-            if (name is "go.mod" or "go.sum") return SyntaxLanguage.Go;
+            if (name is "cargo.lock" or "poetry.lock" or "pipfile" or "uv.lock") return SyntaxLanguage.Toml;
+            if (name is ".bashrc" or ".bash_profile" or ".bash_login" or ".bash_aliases" or ".zshrc" or ".zprofile" or
+                ".zshenv" or ".zlogin" or ".zlogout" or ".profile" or ".envrc") return SyntaxLanguage.Shell;
+            if (name is "go.mod" or "go.sum" or "go.work" or "go.work.sum") return SyntaxLanguage.Go;
+            if (name is "makefile" or "gnumakefile" or "bsdmakefile" or "makefile.am" or "makefile.in")
+                return SyntaxLanguage.Makefile;
+            if (name is ".rprofile") return SyntaxLanguage.R;
+            if (name is ".luacheckrc") return SyntaxLanguage.Lua;
+            if (name is "gemfile" or "rakefile" or "guardfile" or "vagrantfile" or "podfile" or "fastfile" or "appfile")
+                return SyntaxLanguage.Ruby;
+            if (name is "yarn.lock" or "pubspec.lock") return SyntaxLanguage.Yaml;
+            if (name is ".npmrc") return SyntaxLanguage.Ini;
+            if (name is ".prettierignore" or ".dockerignore") return SyntaxLanguage.GitIgnore;
+            if (name is ".metadata" && prefix.StartsWith("# This file tracks properties of this Flutter project.",
+                StringComparison.Ordinal)) return SyntaxLanguage.Yaml;
+            if (name is "package.resolved" or "pipfile.lock" || name.EndsWith(".code-workspace", StringComparison.Ordinal) ||
+                name.EndsWith(".tfstate.backup", StringComparison.Ordinal))
+                return SyntaxLanguage.Json;
             string extension = Path.GetExtension(name);
             if (extension.Length > 1 && extension.AsSpan(1).IndexOfAnyExceptInRange('0', '9') < 0 &&
                 Path.GetFileNameWithoutExtension(name).EndsWith(".log", StringComparison.Ordinal)) return SyntaxLanguage.Log;
             return extension switch
             {
                 ".cs" or ".csx" => SyntaxLanguage.CSharp,
-                ".json" or ".jsonc" or ".jsonl" or ".ndjson" or ".geojson" => SyntaxLanguage.Json,
+                ".json" or ".jsonc" or ".jsonl" or ".ndjson" or ".geojson" or ".webmanifest" or ".ipynb" or
+                    ".sublime-settings" or ".sublime-keymap" or ".tfstate" => SyntaxLanguage.Json,
                 ".xml" or ".xaml" or ".axaml" or ".csproj" or ".fsproj" or ".vbproj" or ".vcxproj" or
-                    ".props" or ".targets" or ".slnx" or ".svg" or ".resx" or ".nuspec" or ".config" => SyntaxLanguage.Xml,
-                ".html" or ".htm" or ".xhtml" or ".vue" or ".svelte" or ".heex" => SyntaxLanguage.Html,
-                ".js" or ".mjs" or ".cjs" or ".jsx" => SyntaxLanguage.JavaScript,
+                    ".props" or ".targets" or ".slnx" or ".svg" or ".resx" or ".nuspec" or ".config" or
+                    ".xsd" or ".xsl" or ".xslt" or ".wsdl" or ".plist" or ".rss" or ".atom" or ".xlf" or ".xliff" or
+                    ".manifest" or ".pubxml" or ".xproj" or ".wixproj" or ".wxs" or ".wxi" or ".wxl" or
+                    ".wsb" or ".ui" or ".qrc" or ".glade" or ".musicxml" or ".mei" => SyntaxLanguage.Xml,
+                ".filters" when name.EndsWith(".vcxproj.filters", StringComparison.Ordinal) => SyntaxLanguage.Xml,
+                ".html" or ".htm" or ".xhtml" or ".shtml" or ".xht" or ".heex" or
+                    ".eex" or ".liquid" => SyntaxLanguage.Html,
+                ".js" or ".mjs" or ".cjs" or ".jsx" or ".es6" => SyntaxLanguage.JavaScript,
                 ".ts" or ".mts" or ".cts" or ".tsx" => SyntaxLanguage.TypeScript,
-                ".py" or ".pyw" or ".pyi" => SyntaxLanguage.Python,
+                ".py" or ".pyw" or ".pyi" or ".pyx" or ".pxd" or ".pxi" => SyntaxLanguage.Python,
                 ".sql" => SyntaxLanguage.Sql,
-                ".ps1" or ".psm1" or ".psd1" => SyntaxLanguage.PowerShell,
+                ".ps1" or ".psm1" or ".psd1" or ".pssc" or ".psrc" => SyntaxLanguage.PowerShell,
                 ".cmd" or ".bat" => SyntaxLanguage.Batch,
                 ".go" => SyntaxLanguage.Go,
                 ".c" => SyntaxLanguage.C,
-                ".h" or ".cc" or ".cpp" or ".cxx" or ".hpp" or ".hh" or ".hxx" or ".ixx" or ".inl" => SyntaxLanguage.Cpp,
+                ".h" or ".cc" or ".cpp" or ".cxx" or ".c++" or ".hpp" or ".hh" or ".hxx" or ".h++" or
+                    ".ixx" or ".cppm" or ".cxxm" or ".ccm" or ".inl" or ".ipp" or ".tpp" => SyntaxLanguage.Cpp,
                 ".rs" => SyntaxLanguage.Rust,
                 ".java" => SyntaxLanguage.Java,
-                ".kt" or ".kts" => SyntaxLanguage.Kotlin,
+                ".kt" or ".kts" or ".ktm" => SyntaxLanguage.Kotlin,
                 ".ex" or ".exs" => SyntaxLanguage.Elixir,
                 ".css" => SyntaxLanguage.Css,
-                ".md" or ".markdown" or ".mdown" or ".mkd" => SyntaxLanguage.Markdown,
+                ".md" or ".markdown" or ".mdown" or ".mkd" or ".mkdn" or ".mdx" or ".rmd" or ".qmd" => SyntaxLanguage.Markdown,
                 ".dockerfile" or ".containerfile" => SyntaxLanguage.Dockerfile,
                 ".cmake" => SyntaxLanguage.CMake,
-                ".sh" or ".bash" or ".zsh" or ".ksh" => SyntaxLanguage.Shell,
-                ".tex" or ".ltx" or ".sty" or ".cls" or ".bib" => SyntaxLanguage.TeX,
-                ".ini" or ".cfg" or ".conf" or ".properties" or ".editorconfig" or ".gitconfig" => SyntaxLanguage.Ini,
+                ".sh" or ".bash" or ".zsh" or ".ksh" or ".fish" => SyntaxLanguage.Shell,
+                ".tex" or ".ltx" or ".sty" or ".bib" or ".dtx" or ".ins" => SyntaxLanguage.TeX,
+                ".ini" or ".cfg" or ".conf" or ".properties" or ".editorconfig" or ".globalconfig" or ".gitconfig" => SyntaxLanguage.Ini,
                 ".toml" => SyntaxLanguage.Toml,
-                ".yml" or ".yaml" => SyntaxLanguage.Yaml,
+                ".yml" or ".yaml" or ".clang-format" or ".clang-tidy" => SyntaxLanguage.Yaml,
                 ".log" or ".trace" => SyntaxLanguage.Log,
+                ".r" or ".rsx" => SyntaxLanguage.R,
+                ".vb" or ".bas" or ".frm" or ".vba" or ".vbs" => SyntaxLanguage.VisualBasic,
+                ".cls" => DetectClassFileLanguage(prefix),
+                ".php" or ".php3" or ".php4" or ".php5" or ".phps" or ".phtml" or ".phpt" => SyntaxLanguage.Php,
+                ".f" or ".for" or ".ftn" or ".f77" or ".fpp" => SyntaxLanguage.FortranFixed,
+                ".f90" or ".f95" or ".f03" or ".f08" or ".f18" => SyntaxLanguage.Fortran,
+                ".pl" or ".pm" or ".perl" or ".plx" or ".psgi" => SyntaxLanguage.Perl,
+                ".m" => DetectMFileLanguage(prefix),
+                ".asm" or ".s" or ".sx" or ".nasm" or ".nas" or ".a51" => SyntaxLanguage.Assembly,
+                ".swift" => SyntaxLanguage.Swift,
+                ".pas" or ".pp" or ".lpr" or ".dpr" or ".dpk" => SyntaxLanguage.Pascal,
+                ".hcl" or ".tf" or ".tfvars" or ".nomad" => SyntaxLanguage.Hcl,
+                ".dart" => SyntaxLanguage.Dart,
+                ".jl" => SyntaxLanguage.Julia,
+                ".mojo" or ".🔥" => SyntaxLanguage.Mojo,
+                ".zig" or ".zon" => SyntaxLanguage.Zig,
+                ".rb" or ".rake" or ".gemspec" or ".ru" or ".rbi" => SyntaxLanguage.Ruby,
+                ".lua" or ".luau" or ".rockspec" => SyntaxLanguage.Lua,
+                ".scala" or ".sbt" => SyntaxLanguage.Scala,
+                ".mm" => SyntaxLanguage.ObjectiveC,
+                ".nim" or ".nims" or ".nimble" => SyntaxLanguage.Nim,
+                ".elm" => SyntaxLanguage.Elm,
+                ".cr" => SyntaxLanguage.Crystal,
+                ".scss" or ".sass" => SyntaxLanguage.Scss,
+                ".less" => SyntaxLanguage.Less,
+                ".mk" or ".mak" or ".make" => SyntaxLanguage.Makefile,
+                ".graphql" or ".graphqls" or ".gql" => SyntaxLanguage.GraphQL,
+                ".regex" or ".regexp" => SyntaxLanguage.Regex,
+                ".rc" or ".rc2" => SyntaxLanguage.WindowsResource,
+                ".def" => SyntaxLanguage.ModuleDefinition,
+                ".gitignore" => SyntaxLanguage.GitIgnore,
+                ".qml" => SyntaxLanguage.Qml,
+                ".slint" => SyntaxLanguage.Slint,
+                ".astro" => SyntaxLanguage.Astro,
+                ".svelte" => SyntaxLanguage.Svelte,
+                ".vue" => SyntaxLanguage.Vue,
+                ".jinja" or ".jinja2" or ".j2" => SyntaxLanguage.Jinja,
+                ".sln" => SyntaxLanguage.Solution,
+                ".diff" or ".patch" or ".rej" => SyntaxLanguage.Diff,
+                _ when name is ".env" || name.StartsWith(".env.", StringComparison.Ordinal) => SyntaxLanguage.DotEnv,
                 _ => SyntaxLanguage.Plain
             };
         }
@@ -138,6 +208,42 @@ internal static partial class SyntaxMatcher
         {
             return SyntaxLanguage.Plain;
         }
+    }
+
+    private static SyntaxLanguage DetectMFileLanguage(ReadOnlySpan<char> prefix)
+    {
+        // Objective-C and MATLAB share .m. Only switch on constructs specific to C-family source.
+        prefix = prefix[..Math.Min(prefix.Length, 4096)].TrimStart('\uFEFF');
+        bool matlabComment = false;
+        foreach (var range in prefix.SplitAny("\r\n"))
+        {
+            var line = prefix[range].Trim();
+            if (line is "%{") matlabComment = true;
+            if (line is "%}") matlabComment = false;
+            if (matlabComment) continue;
+            int end = line.IndexOfAny(' ', '\t');
+            var first = end < 0 ? line : line[..end];
+            if (first is "#import" or "#include" or "@interface" or "@implementation" or "@protocol" or "@class" ||
+                first is "@autoreleasepool" || line.StartsWith("@autoreleasepool{", StringComparison.Ordinal))
+                return SyntaxLanguage.ObjectiveC;
+        }
+
+        return SyntaxLanguage.Matlab;
+    }
+
+    private static SyntaxLanguage DetectClassFileLanguage(ReadOnlySpan<char> prefix)
+    {
+        // Preserve TeX for .cls unless the header identifies an exported Visual Basic class.
+        prefix = prefix[..Math.Min(prefix.Length, 4096)].TrimStart('\uFEFF');
+        foreach (var range in prefix.SplitAny("\r\n"))
+        {
+            var line = prefix[range].Trim();
+            if (line.Equals("VERSION 1.0 CLASS", StringComparison.OrdinalIgnoreCase) ||
+                line.StartsWith("Attribute VB_Name ", StringComparison.OrdinalIgnoreCase))
+                return SyntaxLanguage.VisualBasic;
+        }
+
+        return SyntaxLanguage.TeX;
     }
 
     internal static SyntaxLanguage DetectUntitledLanguage(ReadOnlySpan<char> prefix)
@@ -154,13 +260,13 @@ internal static partial class SyntaxMatcher
     }
 
     public static List<ValueSpan<TextRunProperties>>? GetOverrides(string text, SyntaxLanguage language,
-        Typeface typeface, FontFeatureCollection fontFeatures, double fontSize, bool dark)
+        Typeface typeface, FontFeatureCollection fontFeatures, double fontSize, bool dark, EditorPalette? editorPalette = null)
     {
-        var highlighter = GetCoreRules(language) ?? GetExtraRules(language);
+        var highlighter = GetCoreRules(language) ?? GetExtraRules(language) ?? GetAdditionalRules(language);
         if (highlighter == null) return null;
 
         var styles = new List<ValueSpan<TextRunProperties>>();
-        var palette = dark ? Dark : Light;
+        var palette = editorPalette?.SyntaxBrushes ?? (dark ? Dark : Light);
         var properties = new TextRunProperties?[palette.Length];
         int lastToken = -1;
         try

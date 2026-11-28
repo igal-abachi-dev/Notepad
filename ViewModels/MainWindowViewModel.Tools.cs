@@ -1,4 +1,5 @@
 using CommunityToolkit.Mvvm.Input;
+using Notepad.NeoEdit;
 using NotepadAvalonia.Models;
 using NotepadAvalonia.Services;
 using NotepadAvalonia.Services.Tools;
@@ -16,6 +17,34 @@ namespace NotepadAvalonia.ViewModels;
 
 public partial class MainWindowViewModel
 {
+    private bool CanEditTextLines() => !IsEditorReadOnly &&
+        EditorControl is { IsReadOnly: false, HasColumnSelection: false };
+
+    [RelayCommand(CanExecute = nameof(CanEditTextLines))]
+    private void DuplicateText() => RunLineTool("Duplicate", editor => editor.DuplicateSelectionOrLine());
+
+    [RelayCommand(CanExecute = nameof(CanEditTextLines))]
+    private void TrimTrailingSpaces() => RunLineTool("Trim Trailing Spaces", editor => editor.EditWhitespace(NeoEditor.WhitespaceEdit.TrimTrailing));
+
+    [RelayCommand(CanExecute = nameof(CanEditTextLines))]
+    private void TabsToSpaces() => RunLineTool("Tabs to Spaces", editor => editor.EditWhitespace(NeoEditor.WhitespaceEdit.ExpandTabs));
+
+    [RelayCommand(CanExecute = nameof(CanEditTextLines))]
+    private void SpacesToTabs() => RunLineTool("Spaces to Tabs", editor => editor.EditWhitespace(NeoEditor.WhitespaceEdit.UseTabs));
+
+    private void RunLineTool(string name, Action<NeoEditor> edit)
+    {
+        if (!CanEditTextLines() || EditorControl is not { } editor) return;
+        try
+        {
+            edit(editor);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            ReportOptionalFeatureFailure(name, ex, $"{name} did not finish.");
+        }
+    }
+
     private CommentSyntax ActiveCommentSyntax => CommentSyntax.ForLanguage(CurrentLanguage, Document.FilePath);
 
     private bool CanToggleComments() => !IsEditorReadOnly && EditorControl is { IsReadOnly: false, HasColumnSelection: false } &&
@@ -30,22 +59,33 @@ public partial class MainWindowViewModel
     private void ToggleComments(bool preferBlock)
     {
         if (!CanToggleComments() || EditorControl is not { } editor) return;
-        var syntax = ActiveCommentSyntax;
-        if ((preferBlock || syntax.Line == null) && syntax.BlockStart is { } opening && syntax.BlockEnd is { } closing)
+        try
         {
-            if (!editor.ToggleBlockComment(opening, closing, useWholeLines: !preferBlock))
+            var syntax = ActiveCommentSyntax;
+            if ((preferBlock || syntax.Line == null) && syntax.BlockStart is { } opening && syntax.BlockEnd is { } closing)
             {
-                UpdateStatus();
-                StatusText += "    This selection cannot be wrapped in a block comment.";
+                if (!editor.ToggleBlockComment(opening, closing, useWholeLines: !preferBlock))
+                {
+                    UpdateStatus();
+                    StatusText += "    This selection cannot be wrapped in a block comment.";
+                }
             }
+            else if (syntax.Line is { } marker) editor.ToggleLineComments(marker);
         }
-        else if (syntax.Line is { } marker) editor.ToggleLineComments(marker);
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            ReportOptionalFeatureFailure("Toggle Comment", ex, "The comment command did not finish.");
+        }
     }
 
     private void NotifyCommentAvailability()
     {
         ToggleLineCommentCommand.NotifyCanExecuteChanged();
         ToggleBlockCommentCommand.NotifyCanExecuteChanged();
+        DuplicateTextCommand.NotifyCanExecuteChanged();
+        TrimTrailingSpacesCommand.NotifyCanExecuteChanged();
+        TabsToSpacesCommand.NotifyCanExecuteChanged();
+        SpacesToTabsCommand.NotifyCanExecuteChanged();
     }
 
     [RelayCommand]

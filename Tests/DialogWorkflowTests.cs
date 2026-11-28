@@ -1,9 +1,13 @@
 ﻿using Avalonia.Controls;
 using Avalonia.Automation;
+using Avalonia;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Media.TextFormatting;
+using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 using Avalonia.VisualTree;
 using Notepad.NeoEdit;
@@ -706,6 +710,356 @@ public class DialogWorkflowTests
         Assert.Equal(SyntaxLanguage.Plain, editor.Language);
     }
 
+    [AvaloniaFact]
+    public async Task Open_UsesSourceMarkersForSharedSyntaxExtensionsAndAllowsAnOverride()
+    {
+        using var fixture = new MainWindowFixture();
+        var vm = fixture.ViewModel;
+        var editor = Assert.IsType<NeoEditor>(vm.EditorControl);
+        string objectiveC = Path.Combine(fixture.Folder, "View.m");
+        const string source = "#import <AppKit/AppKit.h>\n@implementation View\n@end\n";
+        await File.WriteAllTextAsync(objectiveC, source);
+        Assert.True(await vm.LoadFileAsync(objectiveC));
+        Assert.Equal(source, editor.GetText());
+        Assert.Equal(SyntaxLanguage.ObjectiveC, editor.Language);
+        Assert.Equal("Objective-C", vm.LanguageLabel);
+        vm.SetLanguageCommand.Execute(SyntaxLanguage.Matlab);
+        Assert.Equal(SyntaxLanguage.Matlab, editor.Language);
+        vm.SetLanguageCommand.Execute(null);
+        Assert.Equal(SyntaxLanguage.ObjectiveC, editor.Language);
+        Assert.False(vm.Document.IsModified);
+
+        string matlab = Path.Combine(fixture.Folder, "script.m");
+        await File.WriteAllTextAsync(matlab, "% compute a result\nx = mean(y);\n");
+        Assert.True(await vm.LoadFileAsync(matlab));
+        Assert.Equal(SyntaxLanguage.Matlab, editor.Language);
+    }
+
+    [AvaloniaFact]
+    public void ThemeMenu_ChangesCanvasAndSyntaxInPlaceAndPersistsTheChoice()
+    {
+        var app = Application.Current!;
+        var originalVariant = app.RequestedThemeVariant;
+        var fluent = new FluentTheme();
+        app.Styles.Add(fluent);
+        using var fixture = new MainWindowFixture(useApplicationTheme: true);
+        var editor = fixture.ViewModel.EditorControl!;
+        var items = fixture.Window.FindControl<MenuItem>("ThemeMenu")!.Items.OfType<MenuItem>().ToArray();
+        Assert.Equal(Enum.GetValues<EditorTheme>(), items.Select(item => Assert.IsType<EditorTheme>(item.CommandParameter)).OrderBy(theme => theme));
+        var namedHeaders = items.Skip(3).Select(item => Assert.IsType<string>(item.Header)).ToArray();
+        Assert.Equal(namedHeaders.OrderBy(header => header, StringComparer.OrdinalIgnoreCase), namedHeaders);
+
+        editor.LoadDocument(string.Join("\n", Enumerable.Repeat("public int count = 42;", 160)));
+        editor.ReplaceRange(0, 0, "// notes\n");
+        editor.SetSelection(3, 5);
+        editor.Language = SyntaxLanguage.CSharp;
+        editor.Offset = new Vector(0, 800);
+        var scroll = editor.Offset;
+        Assert.True(scroll.Y > 0);
+        var selection = (editor.SelectionStart, editor.SelectionLength);
+        long revision = editor.DocumentVersion;
+
+        try
+        {
+            Select(EditorTheme.TokyoNight);
+            Assert.Equal(ThemeVariant.Dark, editor.ActualThemeVariant);
+            AssertColor("#1A1B26", editor.Background);
+            AssertColor("#C0CAF5", editor.Foreground);
+            AssertColor("#222C44", editor.SelectionBrush);
+            AssertKeyword("#BB9AF7");
+
+            Select(EditorTheme.Nord);
+            Assert.Equal(ThemeVariant.Dark, editor.ActualThemeVariant);
+            AssertColor("#2E3440", editor.Background);
+            AssertKeyword("#9CB8D8");
+
+            Select(EditorTheme.GitHubLight);
+            Assert.Equal(ThemeVariant.Light, editor.ActualThemeVariant);
+            AssertColor("#FFFFFF", editor.Background);
+            AssertKeyword("#B51D2A");
+            Assert.Equal(EditorTheme.GitHubLight, new SettingsService(Path.Combine(fixture.Folder, "settings.json")).Load().Editor.Theme);
+
+            Select(EditorTheme.SolarizedLight);
+            Assert.Equal(ThemeVariant.Light, editor.ActualThemeVariant);
+            AssertColor("#FDF6E3", editor.Background);
+            AssertKeyword("#116692");
+
+            Select(EditorTheme.Dark);
+            Assert.Null(editor.Palette);
+            Assert.NotEqual(Color.Parse("#FFFFFF"), Assert.IsAssignableFrom<ISolidColorBrush>(editor.Background).Color);
+            AssertKeyword("#DDA5F2");
+            Select(EditorTheme.System);
+            Assert.Equal(ThemeVariant.Default, app.RequestedThemeVariant);
+            Assert.Equal(scroll, editor.Offset);
+            Assert.Equal(selection, (editor.SelectionStart, editor.SelectionLength));
+            Assert.Equal(revision, editor.DocumentVersion);
+            Assert.True(editor.CanUndo);
+        }
+        finally
+        {
+            NotepadThemes.Apply(app, EditorTheme.System);
+            app.RequestedThemeVariant = originalVariant;
+            app.Styles.Remove(fluent);
+        }
+
+        void Select(EditorTheme theme)
+        {
+            var menu = Assert.Single(items, item => Equals(item.CommandParameter, theme));
+            menu.Command!.Execute(menu.CommandParameter);
+            Assert.Same(menu, Assert.Single(items, item => item.IsChecked));
+        }
+
+        void AssertKeyword(string hex)
+        {
+            using var layout = editor.CreateLineTextLayout("public int count", FlowDirection.LeftToRight);
+            AssertColor(hex, layout.TextLines[0].TextRuns.First().Properties!.ForegroundBrush);
+        }
+    }
+
+    private static void AssertColor(string hex, IBrush? brush) =>
+        Assert.Equal(Color.Parse(hex), Assert.IsAssignableFrom<ISolidColorBrush>(brush).Color);
+
+    [AvaloniaFact]
+    public async Task AutoSave_IsOptInAndSavesNamedEditsAfterIdle()
+    {
+        using var fixture = new MainWindowFixture();
+        var vm = fixture.ViewModel;
+        var editor = vm.EditorControl!;
+        string path = Path.Combine(fixture.Folder, "autosave.txt");
+        await File.WriteAllTextAsync(path, "original");
+        Assert.True(await vm.LoadFileAsync(path));
+        Assert.False(vm.Document.AutoSaveEnabled);
+        editor.ReplaceRange(0, editor.TextLength, "first");
+        await Task.Delay(1100);
+        Assert.Equal("original", await File.ReadAllTextAsync(path));
+
+        vm.ToggleAutoSaveCommand.Execute(null);
+        Assert.True(vm.Document.AutoSaveEnabled);
+        editor.InsertAtCaret(" edit");
+        Assert.Equal("original", await File.ReadAllTextAsync(path));
+        await WaitForAutoSaveAsync(() => !vm.Document.IsModified);
+        Assert.Equal("first edit", await File.ReadAllTextAsync(path));
+        Assert.True(editor.CanUndo);
+
+        string otherPath = Path.Combine(fixture.Folder, "other.txt");
+        await File.WriteAllTextAsync(otherPath, "other");
+        Assert.True(await vm.LoadFileAsync(otherPath));
+        Assert.False(vm.Document.AutoSaveEnabled);
+        await vm.NewFileCommand.ExecuteAsync(null);
+        vm.ToggleAutoSaveCommand.Execute(null);
+        Assert.False(vm.Document.AutoSaveEnabled);
+        editor.InsertAtCaret("untitled work");
+        await Task.Delay(1100);
+        Assert.True(vm.Document.IsUntitled && vm.Document.IsModified);
+        Assert.Empty(fixture.Window.OwnedWindows);
+        Assert.Equal("first edit", await File.ReadAllTextAsync(path));
+
+        Assert.True(await vm.LoadFileAsync(path));
+        Assert.False(vm.Document.AutoSaveEnabled);
+    }
+
+    [AvaloniaFact]
+    public async Task AutoSave_PausesOnExternalChangesAndPreservesBothVersions()
+    {
+        using var fixture = new MainWindowFixture();
+        var vm = fixture.ViewModel;
+        var editor = vm.EditorControl!;
+        string path = Path.Combine(fixture.Folder, "conflict.txt");
+        await File.WriteAllTextAsync(path, "original");
+        Assert.True(await vm.LoadFileAsync(path));
+        vm.ToggleAutoSaveCommand.Execute(null);
+        await File.WriteAllTextAsync(path, "external");
+        editor.ReplaceRange(0, editor.TextLength, "my edits");
+
+        await WaitForAutoSaveAsync(() => vm.AutoSaveWarning != null);
+        Assert.Contains("changed", vm.AutoSaveWarning);
+        Assert.Equal("external", await File.ReadAllTextAsync(path));
+        Assert.Equal("my edits", editor.Text);
+        Assert.True(vm.Document.IsModified);
+        Assert.Empty(fixture.Window.OwnedWindows);
+    }
+
+    [AvaloniaFact]
+    public async Task AutoSave_UnexpectedBackgroundFailureKeepsEditsAndAllowsManualSave()
+    {
+        var files = new FaultingOptionalFileService();
+        using var fixture = new MainWindowFixture(files);
+        var vm = fixture.ViewModel;
+        var editor = vm.EditorControl!;
+        string path = Path.Combine(fixture.Folder, "fault.txt");
+        await File.WriteAllTextAsync(path, "original");
+        Assert.True(await vm.LoadFileAsync(path));
+        files.FailNextSave = true;
+        vm.ToggleAutoSaveCommand.Execute(null);
+        editor.ReplaceRange(0, editor.TextLength, "first edit");
+
+        await WaitForAutoSaveAsync(() => vm.AutoSaveWarning != null);
+        Assert.Equal("original", await File.ReadAllTextAsync(path));
+        Assert.True(vm.Document.IsModified);
+        Assert.False(vm.HasPendingSave);
+        editor.InsertAtCaret(" plus more");
+        Assert.Equal("first edit plus more", editor.Text);
+        await vm.SaveFileCommand.ExecuteAsync(null);
+        Assert.False(vm.Document.IsModified);
+        Assert.Equal(editor.Text, await File.ReadAllTextAsync(path));
+        Assert.Empty(fixture.Window.OwnedWindows);
+    }
+
+    [AvaloniaFact]
+    public async Task TailFile_UnexpectedReadFailureStopsTailingAndKeepsTheBufferEditable()
+    {
+        var files = new FaultingOptionalFileService { FailTailRead = true };
+        using var fixture = new MainWindowFixture(files);
+        var vm = fixture.ViewModel;
+        var editor = vm.EditorControl!;
+        string path = Path.Combine(fixture.Folder, "fault.log");
+        await File.WriteAllTextAsync(path, "original");
+        Assert.True(await vm.LoadFileAsync(path));
+        await vm.ToggleTailFileCommand.ExecuteAsync(null);
+
+        Assert.False(vm.IsFollowingLog);
+        Assert.False(editor.IsReadOnly);
+        Assert.Contains("Tail File stopped", vm.StatusText);
+        Assert.Equal("original", editor.Text);
+        editor.InsertAtCaret(" edited");
+        Assert.Equal("original edited", editor.Text);
+        Assert.Equal("original", await File.ReadAllTextAsync(path));
+    }
+
+    [AvaloniaFact]
+    public async Task AutoSave_SaveAsToAnotherPathStartsWithAutoSaveOff()
+    {
+        using var fixture = new MainWindowFixture();
+        var vm = fixture.ViewModel;
+        string original = Path.Combine(fixture.Folder, "original.txt");
+        string destination = Path.Combine(fixture.Folder, "destination.txt");
+        await File.WriteAllTextAsync(original, "before");
+        Assert.True(await vm.LoadFileAsync(original));
+        vm.ToggleAutoSaveCommand.Execute(null);
+        var editor = vm.EditorControl!;
+        editor.ReplaceRange(0, editor.TextLength, "saved copy");
+
+        var save = vm.SaveFileAsCommand.ExecuteAsync(null);
+        var picker = Assert.Single(fixture.Window.OwnedWindows.OfType<FilePickerDialog>());
+        picker.FindControl<TextBox>("FileNameBox")!.Text = destination;
+        picker.FindControl<Button>("AcceptButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await save.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(destination, vm.Document.FilePath);
+        Assert.False(vm.Document.AutoSaveEnabled);
+        Assert.Equal("saved copy", await File.ReadAllTextAsync(destination));
+        Assert.Equal("before", await File.ReadAllTextAsync(original));
+    }
+
+    private static async Task WaitForAutoSaveAsync(Func<bool> done)
+    {
+        using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(6));
+        while (!done()) await Task.Delay(20, timeout.Token);
+    }
+
+    [AvaloniaFact]
+    public async Task GoToLastEdit_UsesTheChordAndClearsTheLocationWhenAnotherFileOpens()
+    {
+        using var fixture = new MainWindowFixture();
+        var vm = fixture.ViewModel;
+        var editor = vm.EditorControl!;
+        Assert.False(vm.GoToLastEditCommand.CanExecute(null));
+        editor.InsertAtCaret("header\nlast edit");
+        int last = editor.CaretOffset;
+        editor.CaretOffset = 0;
+        Assert.True(editor.Focus());
+        bool mac = OperatingSystem.IsMacOS();
+        var modifiers = mac ? RawInputModifiers.Meta : RawInputModifiers.Control;
+        var key = mac ? Key.J : Key.Q;
+        var physicalKey = mac ? PhysicalKey.J : PhysicalKey.Q;
+        fixture.Press(key, physicalKey, modifiers);
+        Assert.Equal(0, editor.CaretOffset);
+        fixture.Press(Key.K, PhysicalKey.K, modifiers);
+        fixture.Press(Key.Home, PhysicalKey.Home);
+        fixture.Press(key, physicalKey, modifiers);
+        Assert.Equal(0, editor.CaretOffset);
+        fixture.Press(Key.K, PhysicalKey.K, modifiers);
+        fixture.Press(key, physicalKey, modifiers);
+        Assert.Equal((last, 0), (editor.CaretOffset, editor.SelectionLength));
+        Assert.Equal("header\nlast edit", editor.Text);
+        Assert.True(editor.CanUndo);
+
+        string path = Path.Combine(fixture.Folder, "next.txt");
+        await File.WriteAllTextAsync(path, "fresh");
+        Assert.True(await vm.LoadFileAsync(path));
+        Assert.False(vm.GoToLastEditCommand.CanExecute(null));
+    }
+
+    [AvaloniaFact]
+    public async Task EditorShortcuts_DuplicateAndNavigateBackThroughACrossFileDefinition()
+    {
+        using var fixture = new MainWindowFixture();
+        var vm = fixture.ViewModel;
+        var editor = vm.EditorControl!;
+        bool mac = OperatingSystem.IsMacOS();
+        var primary = mac ? RawInputModifiers.Meta : RawInputModifiers.Control;
+        editor.InsertAtCaret("alpha");
+        editor.SetSelection(2, 2);
+        Assert.True(editor.Focus());
+        fixture.Press(Key.D, PhysicalKey.D, primary);
+        Assert.Equal("alphpha", editor.Text);
+        editor.Undo();
+        Assert.Equal("alpha", editor.Text);
+
+        string source = Path.Combine(fixture.Folder, "source.cs");
+        string target = Path.Combine(fixture.Folder, "target.cs");
+        const string code = "class Source { void Main() { Run(); } }";
+        const string declaration = "// Example\nclass Target { public static void Run() {} }";
+        await File.WriteAllTextAsync(source, code);
+        await File.WriteAllTextAsync(target, declaration, new System.Text.UTF8Encoding(true));
+        Assert.True(await vm.LoadFileAsync(source));
+        fixture.Window.UpdateLayout();
+        editor.CaretOffset = 5;
+        Assert.True(editor.Focus());
+        var normal = editor.Cursor;
+        int call = code.IndexOf("Run", StringComparison.Ordinal);
+        Assert.Null(editor.DefinitionLinkAt!(call));
+        await WaitForAutoSaveAsync(() => editor.DefinitionLinkAt(call).HasValue);
+        Point position = default;
+        for (int x = 50; x < 440 && ReferenceEquals(normal, editor.Cursor); x += 3)
+        {
+            position = editor.TranslatePoint(new Point(x, 8), fixture.Window)!.Value;
+            fixture.Window.MouseMove(position, primary);
+        }
+        Assert.NotSame(normal, editor.Cursor);
+        fixture.Window.MouseDown(position, MouseButton.Left, primary);
+        fixture.Window.MouseUp(position, MouseButton.Left, primary);
+        await WaitForAutoSaveAsync(() => vm.NavigateBackCommand.CanExecute(null));
+        Assert.Equal(target, vm.Document.FilePath);
+        Assert.Equal(FileEncodingType.UTF8BOM, vm.Document.EncodingType);
+        Assert.Equal(declaration.IndexOf("Run", StringComparison.Ordinal), editor.CaretOffset);
+
+        fixture.Press(mac ? Key.OemOpenBrackets : Key.Left, mac ? PhysicalKey.BracketLeft : PhysicalKey.ArrowLeft,
+            mac ? RawInputModifiers.Meta : RawInputModifiers.Alt);
+        await WaitForAutoSaveAsync(() => vm.Document.FilePath == source && editor.CaretOffset == 5);
+        Assert.False(vm.NavigateBackCommand.CanExecute(null));
+    }
+
+    [AvaloniaFact]
+    public async Task DefinitionLink_StaleTargetDoesNotReplaceTheOpenDocument()
+    {
+        using var fixture = new MainWindowFixture();
+        var vm = fixture.ViewModel;
+        var editor = vm.EditorControl!;
+        string source = Path.Combine(fixture.Folder, "source.py");
+        string target = Path.Combine(fixture.Folder, "target.py");
+        await File.WriteAllTextAsync(source, "run()");
+        await File.WriteAllTextAsync(target, "def run():\n    pass");
+        Assert.True(await vm.LoadFileAsync(source));
+        await WaitForAutoSaveAsync(() => editor.DefinitionLinkAt!(0).HasValue);
+        await File.WriteAllTextAsync(target, "# edited elsewhere\ndef run():\n    pass");
+        Assert.True(editor.DefinitionLinkRequested!(0));
+        await WaitForAutoSaveAsync(() => vm.StatusText.Contains("changed on disk", StringComparison.Ordinal));
+        Assert.Equal(source, vm.Document.FilePath);
+        Assert.Equal("run()", editor.Text);
+        Assert.False(vm.NavigateBackCommand.CanExecute(null));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -1320,6 +1674,26 @@ public class DialogWorkflowTests
         }
     }
 
+    private sealed class FaultingOptionalFileService : FileService
+    {
+        internal bool FailNextSave { get; set; }
+        internal bool FailTailRead { get; set; }
+
+        public override Task<FileVersion> CommitFileAsync(string path, string content, FileEncodingType encodingType,
+            LineEndingStyle lineEnding, FileVersion? expected = null)
+        {
+            if (!FailNextSave) return base.CommitFileAsync(path, content, encodingType, lineEnding, expected);
+            FailNextSave = false;
+            throw new InvalidOperationException("Injected background save failure.");
+        }
+
+        public override Task<LoadedFile> ReadDocumentAsync(string path, FileEncodingType? requestedEncoding = null, bool windowsOnly = false)
+        {
+            if (FailTailRead) throw new InvalidOperationException("Injected tail read failure.");
+            return base.ReadDocumentAsync(path, requestedEncoding, windowsOnly);
+        }
+    }
+
     private sealed class MainWindowFixture : IDisposable
     {
         private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("notepad-dialog-tests-");
@@ -1327,12 +1701,12 @@ public class DialogWorkflowTests
         public MainWindowViewModel ViewModel { get; }
         public string Folder => _directory.FullName;
 
-        public MainWindowFixture(FileService? files = null)
+        public MainWindowFixture(FileService? files = null, bool useApplicationTheme = false)
         {
             ViewModel = new MainWindowViewModel(files ?? new FileService(), new SearchService(),
                 new SettingsService(Path.Combine(Folder, "settings.json")), new PrintService());
             Window = new MainWindow { DataContext = ViewModel };
-            Window.Styles.Add(new FluentTheme());
+            if (!useApplicationTheme) Window.Styles.Add(new FluentTheme());
             Window.Show();
             Window.UpdateLayout();
         }

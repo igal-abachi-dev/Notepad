@@ -5,6 +5,83 @@ namespace Notepad.NeoEdit;
 
 public sealed partial class NeoEditor
 {
+    internal void DuplicateSelectionOrLine()
+    {
+        if (IsReadOnly || HasColumnSelection) return;
+        if (!HasTextSelection)
+        {
+            ChangeLines(1, copy: true);
+            return;
+        }
+
+        int end = SelectionStart + SelectionLength;
+        string copy = GetSelectedText();
+        ReplaceRange(end, 0, copy, EditKind.Independent,
+            selection: _anchorOffset < _caretOffset ? new Selection(end, end + copy.Length) : new Selection(end + copy.Length, end));
+    }
+
+    internal enum WhitespaceEdit { TrimTrailing, ExpandTabs, UseTabs }
+
+    internal void EditWhitespace(WhitespaceEdit operation)
+    {
+        if (IsReadOnly || HasColumnSelection) return;
+        var (first, last) = HasTextSelection ? GetSelectedLines() : (0, LineCount - 1);
+        int start = GetLineStartOffset(first);
+        int end = GetLineStartOffset(last + 1);
+        string text = _doc.GetTextInRange(start, end - start);
+        var output = new StringBuilder(text.Length);
+        int anchor = _anchorOffset;
+        int caret = _caretOffset;
+        for (int position = 0; position < text.Length;)
+        {
+            var line = text.AsSpan(position);
+            int length = line.IndexOfAny('\r', '\n');
+            if (length < 0) length = line.Length;
+            int delimiter = length == line.Length ? 0 :
+                line[length..].StartsWith("\r\n", StringComparison.Ordinal) ? 2 : 1;
+            var content = line[..length];
+            if (operation == WhitespaceEdit.TrimTrailing)
+            {
+                int keep = content.TrimEnd(" \t").Length;
+                // Keep the separator between a standalone CR and LF if trimming would join them.
+                int boundary = start + position;
+                if (keep == 0 && delimiter == 1 && line[length] == '\n' && boundary > 0 &&
+                    (position == 0 ? _doc.GetTextInRange(boundary - 1, 1)[0] : text[position - 1]) == '\r')
+                    keep = length;
+                Translate(position + keep, length - keep, 0, output.Length + keep);
+                output.Append(content[..keep]);
+            }
+            else
+            {
+                int indent = GetIndentationLength(content);
+                int width = 0;
+                foreach (char c in content[..indent]) width += c == '\t' ? TabSize - width % TabSize : 1;
+                int tabs = operation == WhitespaceEdit.UseTabs ? width / TabSize : 0;
+                int spaces = width - tabs * TabSize;
+                Translate(position, indent, tabs + spaces, output.Length);
+                output.Append('\t', tabs).Append(' ', spaces).Append(content[indent..]);
+            }
+            output.Append(line.Slice(length, delimiter));
+            position += length + delimiter;
+        }
+        ReplaceRange(start, end - start, output.ToString(), EditKind.Independent, selection: new Selection(anchor, caret));
+
+        void Translate(int offset, int removed, int inserted, int outputOffset)
+        {
+            TranslateEndpoint(_anchorOffset, ref anchor);
+            TranslateEndpoint(_caretOffset, ref caret);
+
+            void TranslateEndpoint(int original, ref int translated)
+            {
+                int relative = original - start - offset;
+                if (relative < 0) return;
+                translated = relative >= removed
+                    ? original + outputOffset - offset + inserted - removed
+                    : start + outputOffset + Math.Min(relative, inserted);
+            }
+        }
+    }
+
     private string GetIndentationAt(int offset)
     {
         var (line, column) = _doc.GetLineColumnFromOffset(offset);

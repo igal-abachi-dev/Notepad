@@ -29,6 +29,9 @@ public partial class DocumentModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(WindowTitle))]
     private bool _isReadOnlyFile;
 
+    [ObservableProperty]
+    private bool _autoSaveEnabled;
+
     public Encoding Encoding { get; set; } = Encoding.Default;
     public FileEncodingType EncodingType { get; set; } = FileEncodingType.UTF8;
     public FileEncodingType SaveEncodingType { get; set; } = FileEncodingType.UTF8;

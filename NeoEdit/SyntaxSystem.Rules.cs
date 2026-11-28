@@ -74,10 +74,19 @@ internal static partial class SyntaxMatcher
         (Token.Type, @"(?<!\w):[A-Za-z_]\w*[!?]?|@[A-Za-z_]\w*|\b[A-Z]\w*\b"),
         (Token.Number, Number + "|" + Words("true|false|nil"))));
 
-    private static readonly Lazy<Highlighter> Css = new(() => Build(
-        (Token.Comment, @"/\*.*?\*/"), (Token.String, Quoted),
-        (Token.Keyword, @"@[\w-]+|![ \t]*important\b|--[\w-]+|(?<![\w-])[A-Za-z][\w-]*(?=[ \t]*:)"),
-        (Token.Number, @"#[0-9A-Fa-f]{3,8}\b|(?:\d*\.)?\d+(?:%|[A-Za-z]+)?")));
+    private static readonly Lazy<Highlighter> Css = new(() => StyleSheetRules(false));
+    private static readonly Lazy<Highlighter> Scss = new(() => StyleSheetRules(true, @"\$[\w-]+"));
+    private static readonly Lazy<Highlighter> Less = new(() => StyleSheetRules(true, @"@\{[\w-]+\}|@@?[\w-]+(?![\w-])(?=[ \t]*:)"));
+
+    private static Highlighter StyleSheetRules(bool slashComments, string? variables = null)
+    {
+        const string keywords = @"@[\w-]+|![ \t]*important\b|--[\w-]+|(?<![\w-])[A-Za-z][\w-]*(?=[ \t]*:)";
+        return Build(
+            (Token.Comment, slashComments ? @"(?<!:)//.*$|/\*.*?\*/" : @"/\*.*?\*/"),
+            (Token.String, Quoted),
+            (Token.Keyword, variables is null ? keywords : variables + "|" + keywords),
+            (Token.Number, @"#[0-9A-Fa-f]{3,8}\b|(?:\d*\.)?\d+(?:%|[A-Za-z]+)?"));
+    }
 
     private static readonly Lazy<Highlighter> Markdown = new(() => Build(
         (Token.Comment, @"<!--.*?-->"),
